@@ -95,21 +95,23 @@ fn board(a: state.App) -> ui.Board {
         }
         y = y + page.height
     }
-    let full = y + a.scroll + a.size * 4.0
-    if full > a.height + 1.0 {
-        let long = marks.larger(a.height * a.height / full, 24.0)
-        let at = (a.height - long - 4.0) * a.scroll / (full - a.height)
+    // the last line of the window says how long the note is
+    let end = a.height - state.foot()
+    let full = y + a.scroll + a.size * 2.0
+    if full > end + 1.0 {
+        let long = marks.larger(end * end / full, 24.0)
+        let at = (end - long - 4.0) * a.scroll / (full - end)
         out.push(ui.Box(a.width - 6.0, at + 2.0, 4.0, long, ui.Sheer(ui.Grey, 0.5)))
     }
     let said = if a.words == 1 { "1 word" } else { "{a.words} words" }
-    let wide = a.fonts.width(said, 11.0, marks.plain()) + 12.0
-    out.push(ui.Box(a.width - wide - 12.0, a.height - 22.0, wide, 18.0, ui.Paper))
-    out.push(ui.Words(a.width - 18.0, a.height - 13.0, said, 11.0, ui.Before, ui.Faint))
+    out.push(ui.Box(0.0, end, a.width, state.foot(), ui.Paper))
+    out.push(ui.Box(0.0, end, a.width, 1.0, ui.Sheer(ui.Grey, 0.3)))
+    out.push(ui.Words(a.width - 12.0, end + state.foot() / 2.0, said, 11.0, ui.Before, ui.Faint))
     ui.board(out)
 }
 
 fn target(a: state.App, x: Float, y: Float) -> Option[(layout.Target, Int)] {
-    if a.open.is_none() { return None }
+    if a.open.is_none() || y > a.height - state.foot() { return None }
     let (x, y) = (x - a.left(), y + a.scroll - state.top())
     match a.page.hit(x, y) {
         None => a.tail.hit(x, y - a.page.height),

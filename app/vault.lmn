@@ -3,6 +3,7 @@
 // Everything here works on notes already read, so the window and the MCP
 // server share it.
 use md/blocks
+use md/inline
 use path
 use text
 
@@ -297,11 +298,21 @@ pub fn search(self: Vault, question: Str) -> List[Found] {
     out.sort_by(|f| (!f.0, -f.1.count, f.1.path)).map(|f| f.1)
 }
 
-// A line without most of its signs, for a list.
+// A line as it reads on the page, for a list: links by what they show, and
+// code as it is.
 pub fn bare(s: Str) -> Str {
-    let mut out = s
-    for sign in ["**", "`", "[[", "]]", "# ", "- [ ] ", "- [x] ", "> ", "$"] { out = out.replace(sign, "") }
-    out.trim()
+    let mut line = s.trim()
+    // the signs of the blocks it is in
+    while let Some(i) = line.index_of(" ") && ([">", "-", "*", "+", "[x]", "#", "##", "###", "####", "#####", "######"].contains(line.slice(0, i)) || line.starts_with("[ ] ")) {
+        line = line.slice(if line.starts_with("[ ] ") { 4 } else { i + 1 }, line.len()).trim()
+    }
+    inline.words(inline.parse(line, map()))
+}
+
+test "a line as it reads" {
+    assert_eq(bare("- [ ] **do** `[[` [[a|the b]] #tag"), "do [[ the b #tag")
+    assert_eq(bare("> ## Hi [there](x.md)"), "Hi there")
+    assert_eq(bare("3 * 4 #"), "3 * 4 #")
 }
 
 // How many words a text has.

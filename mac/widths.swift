@@ -20,6 +20,17 @@ for face in 0..<4 {
     }
     print(face, r.lowerBound, all.joined(separator: " "))
   }
+  // letters that stand closer, or further, beside each other
+  let ascii = (0x20...0x7e).map { String(UnicodeScalar(UInt8($0))) }
+  let alone = ascii.map { width($0, font) }
+  for (i, a) in ascii.enumerated() {
+    var pairs: [String] = []
+    for (j, b) in ascii.enumerated() {
+      let more = Int(((width(a + b, font) - alone[i] - alone[j]) * 1000 / size).rounded())
+      if abs(more) >= 2 { pairs.append("\(j + 0x20) \(more)") }
+    }
+    if !pairs.isEmpty { print("pair", face, i + 0x20, pairs.joined(separator: " ")) }
+  }
 }
 print("code", Int((width("xxxxxxxxxx", .monospacedSystemFont(ofSize: size, weight: .regular)) * 100 / size).rounded()))
 let words = "The quick brown fox jumps over the lazy dog 0123456789"
