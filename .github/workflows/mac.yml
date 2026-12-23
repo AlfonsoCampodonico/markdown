@@ -23,7 +23,6 @@ jobs:
         with:
           repository: AlfonsoCampodonico/limen-lang
           path: _build/limen-lang
-          ref: claude/project-thread-4ryp1n
       - name: Which Limen
         id: limen
         run: echo "sha=$(git -C _build/limen-lang rev-parse HEAD)" >> "$GITHUB_OUTPUT"
