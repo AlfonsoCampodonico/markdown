@@ -493,7 +493,12 @@ pub fn form(p: layout.Paper, doc: blocks.Doc, s: Str, from: Int, to: Int, width:
                 }
             },
             blocks.Formula(_) => m.drawn(a, z, c.block, ui.Pink),
-            blocks.Table(_) | blocks.Front(_) => m.drawn(a, z, c.block, ui.Plain),
+            blocks.Table(_) => m.drawn(a, z, c.block, ui.Plain),
+            blocks.Front(all) => {
+                // the sidebar shows these
+                let rest = all.filter(|f| f.0 != "icon" && f.0 != "color")
+                if rest.is_empty() { m.sign(a, z, m.is_near(a, z), pen()) } else { m.drawn(a, z, blocks.Front(rest), ui.Plain) }
+            },
             blocks.Rule => m.drawn(a, z, c.block, ui.Faint),
             blocks.Quote(_) | blocks.Callout(_, _, _) => m.quote(lines, c.block),
             blocks.Items(_, _) => m.items(lines, 0.0, pen(), None),

@@ -1,0 +1,93 @@
+// The icon and colour a note has in the sidebar, which are in its front matter:
+//
+//     ---
+//     icon: server
+//     color: red
+//     ---
+use ui
+
+pub fn icons() -> List[(Str, ui.Icon)] {
+    [("server", ui.Server), ("terminal", ui.Terminal), ("package", ui.Package), ("code", ui.Code), ("lock", ui.Lock), ("bell", ui.Bell), ("clock", ui.Clock), ("star", ui.Star), ("house", ui.House), ("person", ui.Person), ("list", ui.Bullets), ("tasks", ui.Ticks), ("table", ui.Table), ("sum", ui.Sum), ("money", ui.Money), ("quote", ui.Quote), ("link", ui.Link), ("info", ui.Info), ("warning", ui.Warning), ("gear", ui.Gear)]
+}
+
+pub fn colors() -> List[(Str, ui.Ink)] {
+    [("red", ui.Red), ("orange", ui.Orange), ("yellow", ui.Yellow), ("green", ui.Green), ("teal", ui.Teal), ("blue", ui.Blue), ("purple", ui.Purple), ("pink", ui.Pink)]
+}
+
+// How the menu writes one.
+pub fn titled(s: Str) -> Str { s.slice(0, 1).to_upper() + s.slice(1, s.len()) }
+
+// The lines of the front matter, and where the text after it starts; none
+// where there is none.
+fn front(s: Str) -> Option[(List[Str], Int)] {
+    if !s.starts_with("---\n") { return None }
+    let mut out: List[Str] = []
+    let mut at = 4
+    while at < s.len() {
+        let end = match s.slice(at, s.len()).index_of("\n") {
+            Some(i) => at + i,
+            None => s.len(),
+        }
+        let l = s.slice(at, end)
+        if l == "---" || l == "..." { return Some((out, if end < s.len() { end + 1 } else { end })) }
+        out.push(l)
+        at = end + 1
+    }
+    None
+}
+
+// Where the text starts, past the front matter and what is empty after it.
+pub fn text_at(s: Str) -> Int {
+    let Some((_, at)) = front(s) else { return 0 }
+    let mut i = at
+    while i < s.len() && s.slice(i, i + 1) == "\n" { i = i + 1 }
+    i
+}
+
+pub fn field(s: Str, key: Str) -> Str {
+    let Some((lines, _)) = front(s) else { return "" }
+    for l in lines {
+        if l.starts_with("{key}:") { return l.slice(key.len() + 1, l.len()).trim().to_lower() }
+    }
+    ""
+}
+
+// The text with another icon or colour, or with "" none.
+pub fn with_field(s: Str, key: Str, value: Str) -> Str {
+    let own = if value == "" { [] } else { ["{key}: {value}"] }
+    let (lines, at) = front(s) ?? ([], -1)
+    if at < 0 { return if value == "" { s } else { "---\n{own[0]}\n---\n\n{s}" } }
+    let mut out: List[Str] = []
+    let mut put = false
+    for l in lines {
+        if !l.starts_with("{key}:") { out.push(l) } else if !put {
+            out = out + own
+            put = true
+        }
+    }
+    if !put { out = out + own }
+    if out.is_empty() { return s.slice(text_at(s), s.len()) }
+    "---\n{out.join("\n")}\n---\n{s.slice(at, s.len())}"
+}
+
+// A note's line in the sidebar.
+pub fn place(title: Str, s: Str) -> ui.Place {
+    let of = |name: Str| icons().find(|i| i.0 == name)
+    let line = ui.Place(of(field(s, "icon"))?.1 ?? ui.Document, title)
+    match colors().find(|c| c.0 == field(s, "color")) {
+        Some((_, ink)) => ui.Inked(ink, line),
+        None => line,
+    }
+}
+
+test "an icon in the front matter" {
+    let a = with_field("# A\n", "icon", "server")
+    assert_eq(a, "---\nicon: server\n---\n\n# A\n")
+    let b = with_field(a, "color", "red")
+    assert_eq((field(b, "icon"), field(b, "color"), b.slice(text_at(b), b.len())), ("server", "red", "# A\n"))
+    assert_eq(with_field(b, "icon", "bell"), "---\nicon: bell\ncolor: red\n---\n\n# A\n")
+    assert_eq(with_field(with_field(b, "icon", ""), "color", ""), "# A\n")
+    assert_eq((field("---\nicon: x", "icon"), text_at("text")), ("", 0))
+    assert_eq(place("A", b), ui.Inked(ui.Red, ui.Place(ui.Server, "A")))
+    assert_eq(place("A", "# A"), ui.Place(ui.Document, "A"))
+}

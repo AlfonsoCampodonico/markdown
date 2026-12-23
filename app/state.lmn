@@ -2,6 +2,7 @@
 //
 // Nothing here touches the disk: what has to be written goes in `orders`, for
 // app/disk.lmn, and what waits for the person or the clipboard in `tasks`.
+use app/badge
 use app/desk
 use app/disk
 use app/edit
@@ -66,7 +67,11 @@ pub struct App {
     pub forward: List[Str],
     // the notes that were open last, in the order they came
     pub recent: List[Str],
-    // whether the sidebar shows them
+    // those that are always at the top of the sidebar
+    pub favorites: List[Str],
+    // the notes that link to the one that is open
+    pub linked: List[Str],
+    // whether the sidebar shows the ones that were open last
     pub lately: Bool,
     // the note or folder whose name is being written in the sidebar, and the
     // name it begins with
@@ -111,7 +116,9 @@ pub fn launch(v: vault.Vault, f: fonts.Fonts) -> App {
         back: [],
         forward: [],
         recent: [],
-        lately: true,
+        favorites: [],
+        linked: [],
+        lately: false,
         naming: None,
         gone: None,
         told: "",
@@ -150,6 +157,7 @@ pub fn begin(mut self: App, s: desk.Start) {
     let open = self.inner(seen.open)
     if self.vault.find(open).is_some() { self.go(open) }
     self.recent = seen.recent.map(|p| self.inner(p)).filter(|p| self.vault.find(p).is_some())
+    self.favorites = seen.favorites.map(|p| self.inner(p)).filter(|p| self.vault.find(p).is_some())
     if let Some(p) = self.open { self.note_recent(p) }
 }
 
@@ -171,7 +179,7 @@ fn inner(self: App, p: Str) -> Str {
 }
 
 pub fn seen(self: App) -> desk.Seen {
-    desk.Seen { open: self.open.map(|p| self.whole(p)) ?? "", recent: self.recent.map(|p| self.whole(p)), shown: self.shown.entries().filter(|e| e.1).map(|e| self.whole(e.0)).sort(), mode: mode_name(self.mode), size: self.size }
+    desk.Seen { open: self.open.map(|p| self.whole(p)) ?? "", recent: self.recent.map(|p| self.whole(p)), favorites: self.favorites.map(|p| self.whole(p)), shown: self.shown.entries().filter(|e| e.1).map(|e| self.whole(e.0)).sort(), mode: mode_name(self.mode), size: self.size }
 }
 
 // Those that are there stay where they are, so that none moves under the
@@ -285,15 +293,31 @@ fn go(mut self: App, p: Str) {
     if self.open != Some(p) {
         self.open = Some(p)
         // where the text of a heading starts, past its signs
-        let at = edit.text_from(self.text())
+        let s = self.text()
+        let from = badge.text_at(s)
+        let at = from + edit.text_from(s.slice(from, s.len()))
         (self.from, self.to, self.scroll) = (at, at, 0.0)
         self.folder = vault.folder(p)
         self.reveal(self.folder)
         self.note_recent(p)
     }
     self.words = vault.count_words(self.text())
+    self.linked = self.vault.mentions(p).map(|m| m.path)
     self.set()
     self.set_tail()
+}
+
+pub fn favor(mut self: App) {
+    let Some(p) = self.open else { return }
+    self.favorites = if self.favorites.contains(p) { self.favorites.filter(|q| q != p) } else { self.favorites + [p] }
+}
+
+// Gives the open note an icon or a colour in the sidebar, or takes it away
+// when it is that one already.
+pub fn mark(mut self: App, key: Str, value: Str) {
+    let had = self.text()
+    let now = badge.with_field(had, key, if badge.field(had, key) == value { "" } else { value })
+    self.write(edit.Draft { text: now, from: edit.follow(had, now, self.from), to: edit.follow(had, now, self.to) })
 }
 
 pub fn reveal(mut self: App, dir: Str) {
@@ -468,6 +492,7 @@ pub fn move(mut self: App, from: Str, to: Str) -> Bool {
     self.back = self.back.map(moved)
     self.forward = self.forward.map(moved)
     self.recent = self.recent.map(moved)
+    self.favorites = self.favorites.map(moved)
     self.folder = moved(self.folder)
     if let Some(p) = self.open && moved(p) != p {
         self.open = Some(moved(p))
