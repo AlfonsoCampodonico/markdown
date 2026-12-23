@@ -19,12 +19,15 @@ pub enum Say {
     // open a folder it was in before
     Go(Str),
     Keep(Seen),
+    // help an assistant to the notes: "desktop", "code" or "other"
+    Connect(Str),
 }
 
 pub fn line(s: Say) -> Str {
     match s {
         Choose => "choose",
         Go(p) => "go {json.quote(p)}",
+        Connect(which) => "connect {which}",
         Keep(seen) => "keep {json.encode(seen)}",
     }
 }

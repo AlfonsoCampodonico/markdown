@@ -14,3 +14,20 @@ printf '%s\n' \
   CFFIXED_USER_HOME=$home dist/Limark.app/Contents/MacOS/Limark mcp | tee _build/mcp.out
 [ "$(cat "$notes/work/plan.md")" = "call [[Ana]]" ]
 [ "$(grep -c '"isError":false' _build/mcp.out)" = 2 ]
+
+# what connecting Claude Desktop writes: all that was there, and the server
+# once, with the place the app is in now
+app=$PWD/dist/Limark.app/Contents/MacOS/Limark set=$PWD/_build/settings.json
+printf '%s' '{"theme":"dark","mcpServers":{"files":{"command":"/bin/f","args":["a/b"]},"notes":{"command":"/old/Limark.app/Contents/MacOS/Limark","args":["mcp"],"env":{"A":"1"}}}}' > "$set"
+"$app" --config "$set" > "$set.new"
+python3 - "$set.new" "$app" <<'P'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d == {"theme": "dark", "mcpServers": {"files": {"command": "/bin/f", "args": ["a/b"]},
+    "notes": {"command": sys.argv[2], "args": ["mcp"], "env": {"A": "1"}}}}, d
+P
+"$app" --config "$set.none" | grep -q '"limark"'
+for bad in 'not json' '[]' '{"mcpServers":[]}'; do
+  printf '%s' "$bad" > "$set"
+  if "$app" --config "$set"; then echo "it took $bad" >&2; exit 1; fi
+done

@@ -166,6 +166,12 @@ fn menus(a: state.App) -> List[ui.Menu[Msg]] {
             when(open, item("Save a Copy…", "shift+S", "export")),
             when(open, item("Copy Link to Note", "", "copy-link")),
             ui.Line,
+            when(a.home != "", ui.Submenu(ui.Menu("Connect an Assistant", [
+                item("Claude Desktop…", "", "connect-desktop"),
+                item("Claude Code…", "", "connect-code"),
+                item("Another App…", "", "connect-other"),
+            ]))),
+            ui.Line,
             when(open, item("Rename Note", "R", "rename")),
             when(open, item("Move Note", "", "move")),
             when(open, item("Delete Note", "", "delete")),
@@ -230,6 +236,31 @@ fn tools(a: state.App) -> List[ui.Tool[Msg]] {
 
 // ---------- the view ----------
 
+// What the bar beside a selection has, each on when it is there already.
+fn marks(a: state.App) -> List[ui.Tool[Msg]] {
+    if a.open.is_none() { return [] }
+    let d = edit.Draft { text: a.text(), from: a.from, to: a.to }
+    // nothing is selected, so nobody sees it
+    let any = a.from < a.to
+    let line = |i: ui.Icon, name: Str, sign: Str, id: Str| ui.Mode(i, name, any && edit.is_started(d, sign), Do(id))
+    let words = |i: ui.Icon, name: Str, sign: Str, id: Str| ui.Mode(i, name, any && edit.is_around(d, sign, sign), Do(id))
+    [
+        line(ui.Letters("H1"), "Heading 1", "# ", "h1"),
+        line(ui.Letters("H2"), "Heading 2", "## ", "h2"),
+        line(ui.Letters("H3"), "Heading 3", "### ", "h3"),
+        ui.Space,
+        words(ui.Bold, "Bold", "**", "bold"),
+        words(ui.Italic, "Italic", "*", "italic"),
+        words(ui.Strike, "Strikethrough", "~~", "strike"),
+        words(ui.Code, "Code", "`", "code"),
+        ui.Action(ui.Link, "Link", Do("link")),
+        ui.Space,
+        line(ui.Bullets, "List", "- ", "list"),
+        line(ui.Ticks, "To-Do", "- [ ] ", "todo"),
+        line(ui.Quote, "Quote", "> ", "quote"),
+    ]
+}
+
 // The text's colours.
 fn inks(s: Str) -> List[(Int, Int, ui.Ink)] {
     tint.parts(s).map(|p| (p.0, p.1, match p.2 {
@@ -261,7 +292,7 @@ pub fn view(a: state.App) -> ui.Node[Msg] {
     }
     let title = a.open.map(|p| vault.title(p)) ?? "Limark"
     let under = [desk.name(a.home), a.open.map(|p| vault.folder(p)) ?? ""].filter(|s| s != "").join(" / ")
-    ui.Titled(title, under, ui.Menus(menus(a), ui.Toolbar(tools(a), named)))
+    ui.Titled(title, under, ui.Menus(menus(a), ui.Toolbar(tools(a), ui.Marks(marks(a), named))))
 }
 
 // ---------- what each message does ----------
@@ -331,6 +362,9 @@ fn command(mut a: state.App, id: Str) {
         "new-folder" => a.begin_folder(),
         "choose" => a.tasks.push(state.Tell(desk.Choose)),
         "restore" => a.restore(),
+        "connect-desktop" => a.tasks.push(state.Tell(desk.Connect("desktop"))),
+        "connect-code" => a.tasks.push(state.Tell(desk.Connect("code"))),
+        "connect-other" => a.tasks.push(state.Tell(desk.Connect("other"))),
         "import" => a.tasks.push(state.Import),
         "export" => if let Some(p) = a.open { a.tasks.push(state.Export("{vault.title(p)}.md", a.text())) },
         "copy-link" => if let Some(p) = a.open {
@@ -540,5 +574,18 @@ test "recent notes and folders" {
     assert_eq(places(t.state).len(), n - 2)
     assert(t.menu("old — me"))
     assert(t.click("Open a Folder"))
-    assert_eq(t.state.tasks.len(), 2)
+    assert(t.menu("Claude Desktop…"))
+    assert_eq(t.state.tasks.map(|k| match k {
+        state.Tell(s) => desk.line(s),
+        _ => "",
+    }).get(2), Some("connect desktop"))
+}
+
+test "the bar beside a selection" {
+    let mut t = opened()
+    assert(t.write("The note’s text", "one two", 4, 7))
+    assert(t.click("Heading 2"))
+    assert_eq(t.state.text(), "## one two")
+    assert(t.click("Heading 2"))
+    assert_eq(t.state.text(), "one two")
 }

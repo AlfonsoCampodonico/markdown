@@ -5,13 +5,17 @@
 //                     again when Option is held or the folder is gone.
 //   Limark mcp        the MCP server for the same folder
 //   Limark --folder   says which folder it is
+//   Limark --config FILE
+//                     says what Claude Desktop's settings, FILE, would be
+//                     with that server in them
 //
 // A Limen program holds only what it is granted as it starts, so it can't
 // open another folder itself. Beside a window goes a second process of this
 // program, --beside, which hears what the window says (app/desk.lmn): it
 // keeps how the window looked, asks for a folder, and opens the app again
 // with it once the window has closed. It opens only folders that a person
-// chose in its panel.
+// chose in its panel. It also connects assistants to the MCP server, once a
+// person has seen what that changes.
 #import <AppKit/AppKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <fcntl.h>
@@ -137,6 +141,123 @@ static NSError *turn_to_path(NSString *path) {
   return is_dir(path) ? turn_to(path, nil) : turn_to(path.stringByDeletingLastPathComponent, path.lastPathComponent);
 }
 
+// ---------- connecting an assistant ----------
+
+// How an assistant starts the MCP server.
+static NSDictionary *server(void) {
+  return @{ @"command": NSBundle.mainBundle.executablePath, @"args": @[@"mcp"] };
+}
+static NSString *written(NSDictionary *d) {
+  NSData *j = [NSJSONSerialization dataWithJSONObject:d options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys | NSJSONWritingWithoutEscapingSlashes error:nil];
+  return [[[NSString alloc] initWithData:j encoding:NSUTF8StringEncoding] stringByAppendingString:@"\n"];
+}
+// Settings with the server in them, and all they had; nil when they are not
+// what they should be. An entry for Limark, wherever it was then, is made
+// anew under its name. `others` is how many more servers there are.
+static NSDictionary *connected(NSData *was, NSUInteger *others) {
+  NSMutableDictionary *all = [NSMutableDictionary dictionary];
+  NSString *text = was ? [[NSString alloc] initWithData:was encoding:NSUTF8StringEncoding] : @"";
+  if (!text) return nil;
+  if ([text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length) {
+    all = [NSJSONSerialization JSONObjectWithData:was options:NSJSONReadingMutableContainers error:nil];
+    if (![all isKindOfClass:NSMutableDictionary.class]) return nil;
+  }
+  NSMutableDictionary *servers = all[@"mcpServers"] ?: [NSMutableDictionary dictionary];
+  if (![servers isKindOfClass:NSMutableDictionary.class]) return nil;
+  NSString *name = nil;
+  for (NSString *n in servers) {
+    NSDictionary *v = servers[n];
+    if ([v isKindOfClass:NSDictionary.class] && [v[@"command"] isKindOfClass:NSString.class] && [v[@"command"] hasSuffix:@"/Contents/MacOS/Limark"]) name = n;
+  }
+  if (!name) for (name = @"limark"; servers[name]; name = [name stringByAppendingString:@"-notes"]) {}
+  NSMutableDictionary *it = [servers[name] mutableCopy] ?: [NSMutableDictionary dictionary];
+  [it addEntriesFromDictionary:server()];
+  servers[name] = it;
+  all[@"mcpServers"] = servers;
+  *others = servers.count - 1;
+  return all;
+}
+static BOOL says(NSString *title, NSString *text, NSString *yes, NSString *no) {
+  NSAlert *a = [[NSAlert alloc] init];
+  a.messageText = title;
+  a.informativeText = text;
+  [a addButtonWithTitle:yes];
+  if (no) [a addButtonWithTitle:no];
+  [NSApp activateIgnoringOtherApps:YES];
+  return [a runModal] == NSAlertFirstButtonReturn;
+}
+static void copied(NSString *s) {
+  [NSPasteboard.generalPasteboard clearContents];
+  [NSPasteboard.generalPasteboard setString:s forType:NSPasteboardTypeString];
+}
+static NSString *reach = @"It can read, search, write and move the notes in the folder that Limark had open last. It can\u2019t delete them.";
+static int connect_desktop(void) {
+  // where a link leads, so that the link stays
+  NSString *file = support(@"Claude/claude_desktop_config.json").stringByResolvingSymlinksInPath;
+  NSFileManager *m = NSFileManager.defaultManager;
+  if (!is_dir(support(@"Claude"))) {
+    says(@"Claude Desktop has not been opened on this Mac.", @"Open it once, then connect it here.", @"OK", nil);
+    return 1;
+  }
+  BOOL there = [m fileExistsAtPath:file];
+  NSData *was = there ? [NSData dataWithContentsOfFile:file] : nil;
+  NSUInteger others = 0;
+  NSDictionary *now = there && !was ? nil : connected(was, &others);
+  if (!now) {
+    says(@"Claude Desktop\u2019s settings can\u2019t be read.", [NSString stringWithFormat:@"%@ is not as it should be, so Limark leaves it alone.", file], @"OK", nil);
+    return 1;
+  }
+  if (was && [now isEqual:[NSJSONSerialization JSONObjectWithData:was options:0 error:nil]]) {
+    says(@"Claude Desktop is connected already.", @"If it doesn\u2019t show Limark\u2019s tools, quit it and open it again.", @"OK", nil);
+    return 0;
+  }
+  NSString *kept = others == 0 ? @"" : others == 1 ? @" The server that is there stays." : [NSString stringWithFormat:@" The %lu servers that are there stay.", (unsigned long)others];
+  NSString *text = [NSString stringWithFormat:@"%@\n\nLimark adds itself to Claude Desktop\u2019s settings:\n%@\n\n%@%@", reach, file, there ? @"A copy of them as they are now is kept beside them." : @"There are none yet, so it makes them.", kept];
+  if (!says(@"Connect Claude Desktop to your notes?", text, @"Connect", @"Cancel")) return 1;
+  NSError *e = nil;
+  // they may have changed while the question was there
+  if (there && ![was isEqual:[NSData dataWithContentsOfFile:file]]) {
+    says(@"Claude Desktop\u2019s settings changed just now.", @"Nothing was written. Try again.", @"OK", nil);
+    return 1;
+  }
+  NSNumber *mode = there ? [m attributesOfItemAtPath:file error:nil][NSFilePosixPermissions] : @0600;
+  if (there) {
+    NSString *copy = [file.stringByDeletingPathExtension stringByAppendingString:@".before-limark.json"];
+    [m removeItemAtPath:copy error:nil];
+    [m copyItemAtPath:file toPath:copy error:&e];
+  }
+  if (!e) [[written(now) dataUsingEncoding:NSUTF8StringEncoding] writeToFile:file options:NSDataWritingAtomic error:&e];
+  if (e) {
+    says(@"Claude Desktop was not connected.", e.localizedDescription, @"OK", nil);
+    return 1;
+  }
+  if (mode) [m setAttributes:@{ NSFilePosixPermissions: mode } ofItemAtPath:file error:nil];
+  says(@"Claude Desktop is connected.", @"Quit it and open it again, and it has Limark\u2019s tools.", @"OK", nil);
+  return 0;
+}
+// `which` is desktop, code or other. A process of its own, as choosing is.
+static int connect_to(NSString *which) {
+  [NSApplication sharedApplication];
+  NSApp.activationPolicy = NSApplicationActivationPolicyAccessory;
+  NSString *self = NSBundle.mainBundle.executablePath;
+  // macOS runs an app that was not moved out of its download from a place
+  // that is gone the next time
+  if ([self containsString:@"/AppTranslocation/"]) {
+    says(@"Move Limark to Applications first.", @"An assistant needs to find it in the same place each time.", @"OK", nil);
+    return 1;
+  }
+  if ([which isEqual:@"desktop"]) return connect_desktop();
+  if ([which isEqual:@"code"]) {
+    NSString *path = [NSString stringWithFormat:@"'%@'", [self stringByReplacingOccurrencesOfString:@"'" withString:@"'\\''"]];
+    NSString *line = [NSString stringWithFormat:@"claude mcp add -s user limark -- %@ mcp", path];
+    if (says(@"Connect Claude Code to your notes", [NSString stringWithFormat:@"%@\n\nRun this in Terminal:\n\n%@", reach, line], @"Copy Command", @"Cancel")) copied(line);
+    return 0;
+  }
+  NSString *text = written(@{ @"mcpServers": @{ @"limark": server() } });
+  if (says(@"Connect another app to your notes", [NSString stringWithFormat:@"%@\n\nAdd this to the app\u2019s MCP settings:\n\n%@", reach, text], @"Copy", @"Cancel")) copied(text);
+  return 0;
+}
+
 // ---------- beside a window ----------
 
 static id parsed(NSString *s) {
@@ -165,6 +286,11 @@ static int beside(const char *self, pid_t pid, NSString *home) {
         if (![to isKindOfClass:NSString.class] || ![kept()[@"folders"] containsObject:to] || !is_dir(to)) to = nil;
       } else if ([s isEqual:@"choose"]) {
         to = ask(self);
+        [[NSRunningApplication runningApplicationWithProcessIdentifier:pid] activateWithOptions:0];
+      } else if ([s hasPrefix:@"connect "]) {
+        pid_t child;
+        char *args[] = { (char *)self, "--connect", line + 8, NULL };
+        if (posix_spawn(&child, self, NULL, NULL, args, environ) == 0) while (waitpid(child, NULL, 0) < 0 && errno == EINTR) {}
         [[NSRunningApplication runningApplicationWithProcessIdentifier:pid] activateWithOptions:0];
       }
       if (!to || [to isEqual:home]) continue;
@@ -209,6 +335,13 @@ int main(int argc, char **argv) {
     NSString *program = [NSBundle.mainBundle.executablePath.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"limark-notes"];
     const char *mode = argc > 1 ? argv[1] : "";
     if (strcmp(mode, "--choose") == 0) return choose();
+    if (strcmp(mode, "--connect") == 0) return argc > 2 ? connect_to(@(argv[2])) : 2;
+    if (strcmp(mode, "--config") == 0) {
+      NSUInteger others;
+      NSDictionary *d = argc > 2 ? connected([NSData dataWithContentsOfFile:@(argv[2])], &others) : nil;
+      if (d) fputs(written(d).UTF8String, stdout);
+      return d ? 0 : 1;
+    }
     if (strcmp(mode, "--beside") == 0) return argc > 3 ? beside(self, atoi(argv[2]), @(argv[3])) : 2;
     if (strcmp(mode, "--folder") == 0) {
       NSString *f = folder();

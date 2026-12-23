@@ -40,14 +40,14 @@ sh mac/build.sh path/to/limen     # makes dist/Limark.app
 
 Limark is also a [Model Context Protocol](https://modelcontextprotocol.io) server for the folder it opens. Assistants can read, search, create, edit and move notes. They can't delete them.
 
+**File > Connect an Assistant** sets it up. For Claude Desktop it shows what it will add to its settings, keeps the servers that are there, and adds it when you say so. For Claude Code and other apps it gives you what to paste:
+
 ```sh
-claude mcp add notes -- /Applications/Limark.app/Contents/MacOS/Limark mcp
+claude mcp add -s user limark -- /Applications/Limark.app/Contents/MacOS/Limark mcp
 ```
 
-Or, in a client's JSON settings:
-
 ```json
-{ "mcpServers": { "notes": { "command": "/Applications/Limark.app/Contents/MacOS/Limark", "args": ["mcp"] } } }
+{ "mcpServers": { "limark": { "command": "/Applications/Limark.app/Contents/MacOS/Limark", "args": ["mcp"] } } }
 ```
 
 The window shows an assistant's changes within a second or two.
