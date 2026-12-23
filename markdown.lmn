@@ -1,9 +1,12 @@
-// Markdown, an editor for a folder of notes.
+// Limark, an editor for a folder of Markdown notes.
 //
-//   markdown          opens the window
-//   markdown mcp      is a Model Context Protocol server, for local assistants
+//   limark                opens the window
+//   limark window START   the same, for mac/launch.m, which hears on standard
+//                         output what the window asks of it (app/desk.lmn)
+//   limark mcp            is a Model Context Protocol server, for local assistants
 //
 // Its notes are the Markdown files of the folder it is granted.
+use app/desk
 use app/disk
 use app/mcp
 use app/state
@@ -12,11 +15,27 @@ use app/window
 use page/fonts
 use ui
 
-fn version() -> Str { "0.1.0" }
+fn version() -> Str { "0.2.0" }
 
 // The app's own font, for notes and for code.
 fn letters() -> List[Bytes] {
     [embed_bytes("fonts/LimenMono-Regular.ttf"), embed_bytes("fonts/LimenMono-Bold.ttf"), embed_bytes("fonts/LimenMono-Italic.ttf"), embed_bytes("fonts/LimenMono-BoldItalic.ttf")]
+}
+
+// Its own colours, after those of Pierre's editor themes, in light and dark.
+fn colours() -> List[(ui.Ink, ui.Ink, ui.Ink)] {
+    [
+        (ui.Paper, ui.Rgb(255, 255, 255), ui.Rgb(10, 10, 10)),
+        (ui.Plain, ui.Rgb(10, 10, 10), ui.Rgb(250, 250, 250)),
+        (ui.Faint, ui.Rgb(115, 115, 115), ui.Rgb(140, 140, 140)),
+        (ui.Grey, ui.Rgb(115, 115, 115), ui.Rgb(140, 140, 140)),
+        (ui.Accent, ui.Rgb(0, 159, 255), ui.Rgb(0, 159, 255)),
+        (ui.Blue, ui.Rgb(0, 122, 204), ui.Rgb(0, 159, 255)),
+        (ui.Orange, ui.Rgb(213, 81, 47), ui.Rgb(255, 133, 94)),
+        (ui.Green, ui.Rgb(25, 135, 57), ui.Rgb(94, 204, 113)),
+        (ui.Pink, ui.Rgb(211, 42, 97), ui.Rgb(255, 103, 141)),
+        (ui.Purple, ui.Rgb(105, 58, 207), ui.Rgb(157, 106, 251)),
+    ]
 }
 
 fn welcome() -> List[(Str, Str)] { [("Welcome.md", embed("samples/Welcome.md")), ("Math.md", embed("samples/Math.md"))] }
@@ -39,6 +58,8 @@ fn perform(desk: Ui, t: state.Task) -> Result[Option[window.Msg], IoError] {
             f.write(text)?
             Ok(None)
         },
+        // the step says these at once
+        state.Tell(_) => Ok(None),
     }
 }
 
@@ -49,6 +70,12 @@ fn main(root: Root) -> Result[(), IoError] {
         return Ok(())
     }
     ui.code_font(root.ui, letters())?
+    ui.palette(root.ui, colours())?
+    let args = root.args()
+    let start = desk.start(if args.first() == Some("window") { args.get(1) ?? "" } else { "" })
+    let say = |s: desk.Say| {
+        root.stdout.print(desk.line(s))
+    }
     let mut notes = vault.load(fs)?
     // an empty folder gets two notes that show what there is
     if notes.notes.is_empty() && notes.folders.is_empty() {
@@ -57,7 +84,10 @@ fn main(root: Root) -> Result[(), IoError] {
     }
     let mut first = state.launch(notes, fonts.load())
     if first.vault.find("Welcome.md").is_some() { first.visit("Welcome.md") }
-    first.back = []
+    (first.back, first.recent) = ([], first.open.map(|p| [p]) ?? [])
+    first.begin(start)
+    let seen = shared(first.seen())
+    if start.folder != "" { say(desk.Keep(seen.get())) }
     let orders: Chan[disk.Order] = channel(256)
     let inbox: Chan[window.Msg] = channel(16)
     let tasks: Chan[state.Task] = channel(16)
@@ -86,12 +116,21 @@ fn main(root: Root) -> Result[(), IoError] {
             })
             let step = |mut a: state.App, m: window.Msg| {
                 window.step(mut a, m)
-                for t in a.tasks { tasks.send(t) }
+                for t in a.tasks {
+                    match t {
+                        state.Tell(s) => say(s),
+                        _ => tasks.send(t),
+                    }
+                }
                 a.tasks = []
                 for o in a.orders { orders.send(o) }
                 a.orders = []
+                if start.folder != "" && a.seen() != seen.get() {
+                    seen.set(a.seen())
+                    say(desk.Keep(a.seen()))
+                }
             }
-            if let Err(e) = ui.run(root.ui, "Markdown", first, inbox, window.view, step) { end.set(Err(e)) }
+            if let Err(e) = ui.run(root.ui, "Limark", first, inbox, window.view, step) { end.set(Err(e)) }
             open.set(0)
             closed.close()
         }

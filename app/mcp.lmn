@@ -16,7 +16,7 @@ fn modern() -> Str { "2026-07-28" }
 // Versions that open with `initialize`, newest first.
 fn legacy() -> List[Str] { ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] }
 
-fn instructions() -> Str { "A folder of Markdown notes on this computer, which the person also has open in the Markdown app. Notes link to each other as [[Note]] or [[Note#Heading|shown text]], have tags such as #idea, and may have LaTeX between $ or $$. Search before creating a note, and link related notes. Read a note before editing it. Notes can't be deleted from here." }
+fn instructions() -> Str { "A folder of Markdown notes on this computer, which the person also has open in the Limark app. Notes link to each other as [[Note]] or [[Note#Heading|shown text]], have tags such as #idea, and may have LaTeX between $ or $$. Search before creating a note, and link related notes. Read a note before editing it. Notes can't be deleted from here." }
 
 fn object(fields: List[(Str, json.Value)]) -> json.Value { json.Obj(fields.map(|f| json.field(f.0, f.1))) }
 
@@ -46,7 +46,7 @@ fn respond(request: json.Value, version: Str, writes: Bool, run: fn(Str, json.Va
     if let Some(v) = asked && v != modern() {
         return Some(failure(id, -32022, "Unsupported protocol version", Some(object([("supported", json.Arr([json.Str(modern())])), ("requested", json.Str(v))]))))
     }
-    let info = object([("name", json.Str("markdown")), ("title", json.Str("Markdown")), ("version", json.Str(version))])
+    let info = object([("name", json.Str("markdown")), ("title", json.Str("Limark")), ("version", json.Str(version))])
     let can = object([("tools", json.Obj([]))])
     let mut result = match text_at(request, ["method"]) ?? "" {
         "server/discover" => [

@@ -2,6 +2,7 @@
 //
 // Nothing here touches the disk: what has to be written goes in `orders`, for
 // app/disk.lmn, and what waits for the person or the clipboard in `tasks`.
+use app/desk
 use app/disk
 use app/edit
 use app/vault
@@ -15,13 +16,12 @@ pub enum Mode {
     Reading,
 }
 
-// What a small window asks for.
-pub enum Ask {
-    NewNote,
-    NewFolder,
-    // the note or folder that gets another name
-    Rename(Str),
-    DeleteFolder(Str),
+// A note or a folder that went in the trash, to put back.
+pub struct Gone {
+    path: Str,
+    notes: List[vault.Note],
+    folders: List[Str],
+    open: Option[Str],
 }
 
 pub enum Task {
@@ -30,6 +30,8 @@ pub enum Task {
     Import,
     // a name, and the text
     Export(Str, Str),
+    // for the program that opened the window
+    Tell(desk.Say),
 }
 
 pub struct App {
@@ -55,8 +57,18 @@ pub struct App {
     pub words: Int,
     pub back: List[Str],
     pub forward: List[Str],
-    pub ask: Option[(Ask, Str)],
+    // the notes that were open last, in the order they came
+    pub recent: List[Str],
+    // whether the sidebar shows them
+    pub lately: Bool,
+    // the note or folder whose name is being written in the sidebar, and the
+    // name it begins with
+    pub naming: Option[(Str, Str)],
+    pub gone: Option[Gone],
     pub told: Str,
+    // this folder's whole path, "" when nobody said it, and others'
+    pub home: Str,
+    pub homes: List[Str],
     pub orders: List[disk.Order],
     pub tasks: List[Task],
     // for each note, how many of its texts the window made, and how many of
@@ -76,7 +88,7 @@ pub fn launch(v: vault.Vault, f: fonts.Fonts) -> App {
         search: "",
         found: [],
         mode: Both,
-        size: 15.0,
+        size: usual(),
         fonts: f,
         width: 0.0,
         height: 0.0,
@@ -86,8 +98,13 @@ pub fn launch(v: vault.Vault, f: fonts.Fonts) -> App {
         words: 0,
         back: [],
         forward: [],
-        ask: None,
+        recent: [],
+        lately: true,
+        naming: None,
+        gone: None,
         told: "",
+        home: "",
+        homes: [],
         orders: [],
         tasks: [],
         wrote: map(),
@@ -95,6 +112,41 @@ pub fn launch(v: vault.Vault, f: fonts.Fonts) -> App {
     }
     if let Some(n) = v.notes.first() { a.go(n.path) }
     a
+}
+
+pub fn usual() -> Float { 14.0 }
+
+fn mode_name(m: Mode) -> Str {
+    match m {
+        Writing => "text",
+        Both => "both",
+        Reading => "page",
+    }
+}
+
+// Goes back to how the window was when it was last open.
+pub fn begin(mut self: App, s: desk.Start) {
+    (self.home, self.homes) = (s.folder, s.folders)
+    let Some(seen) = s.seen else { return }
+    for m in [Writing, Both, Reading] {
+        if mode_name(m) == seen.mode { self.mode = m }
+    }
+    if seen.size >= 10.0 && seen.size <= 30.0 { self.size = seen.size }
+    self.shown = map(seen.shown.map(|f| (f, true)))
+    if self.vault.find(seen.open).is_some() { self.go(seen.open) }
+    self.recent = seen.recent.filter(|p| self.vault.find(p).is_some())
+    if let Some(p) = self.open { self.note_recent(p) }
+}
+
+pub fn seen(self: App) -> desk.Seen {
+    desk.Seen { open: self.open ?? "", recent: self.recent, shown: self.shown.entries().filter(|e| e.1).map(|e| e.0).sort(), mode: mode_name(self.mode), size: self.size }
+}
+
+// Those that are there stay where they are, so that none moves under the
+// pointer; a new one is first, and the last goes when there are too many.
+fn note_recent(mut self: App, p: Str) {
+    if self.recent.contains(p) { return }
+    self.recent = ([p] + self.recent).take(6)
 }
 
 pub fn text(self: App) -> Str {
@@ -186,13 +238,14 @@ fn go(mut self: App, p: Str) {
         (self.from, self.to, self.scroll) = (0, 0, 0.0)
         self.folder = vault.folder(p)
         self.reveal(self.folder)
+        self.note_recent(p)
     }
     self.words = vault.count_words(self.text())
     self.set()
     self.set_tail()
 }
 
-fn reveal(mut self: App, dir: Str) {
+pub fn reveal(mut self: App, dir: Str) {
     let mut d = dir
     while d != "" {
         self.shown[d] = true
@@ -302,6 +355,7 @@ fn refused(mut self: App, p: Str) -> Bool {
 pub fn make(mut self: App, p: Str, text: Str) -> Bool {
     if self.refused(p) { return false }
     self.make_dirs(vault.folder(p))
+    self.gone = None
     self.save(p, text)
     if self.mode == Reading { self.mode = Both }
     self.visit(p)
@@ -313,6 +367,7 @@ pub fn make_folder(mut self: App, p: Str) -> Bool {
     self.make_dirs(p)
     self.folder = p
     self.reveal(p)
+    self.gone = None
     true
 }
 
@@ -328,6 +383,7 @@ pub fn move(mut self: App, from: Str, to: Str) -> Bool {
         self.told = why
         return false
     }
+    self.gone = None
     self.make_dirs(vault.folder(to))
     let under = "{from}/"
     let moved = |p: Str| if p == from { to } else if p.starts_with(under) { to + p.slice(from.len(), p.len()) } else { p }
@@ -341,6 +397,7 @@ pub fn move(mut self: App, from: Str, to: Str) -> Bool {
     self.shown = map(self.shown.entries().map(|e| (moved(e.0), e.1)))
     self.back = self.back.map(moved)
     self.forward = self.forward.map(moved)
+    self.recent = self.recent.map(moved)
     self.folder = moved(self.folder)
     if let Some(p) = self.open {
         self.open = Some(moved(p))
@@ -360,10 +417,12 @@ pub fn discard(mut self: App, p: Str) {
     // the note after it takes its place
     let next = self.vault.notes.find(|n| n.path > p && !gone(n.path))
     let before = self.vault.notes.filter(|n| n.path < p).last()
+    self.gone = Some(Gone { path: p, notes: self.vault.notes.filter(|n| gone(n.path)), folders: self.vault.folders.filter(gone), open: self.open })
+    self.recent = self.recent.filter(|q| !gone(q))
     self.vault.notes = self.vault.notes.filter(|n| !gone(n.path))
     self.vault.folders = self.vault.folders.filter(|f| !gone(f))
     self.orders.push(disk.Discard(p))
-    self.told = "“{vault.title(p)}” is in the .trash folder, beside your notes."
+    self.told = "“{if vault.is_note(p) { vault.title(p) } else { p }}” is in the trash."
     self.found = self.vault.search(self.search)
     if gone(self.folder) { self.folder = "" }
     if let Some(o) = self.open && gone(o) {
@@ -374,6 +433,58 @@ pub fn discard(mut self: App, p: Str) {
         }
     } else {
         self.set_tail()
+    }
+}
+
+// Puts back what went in the trash last.
+pub fn restore(mut self: App) {
+    let Some(g) = self.gone else { return }
+    self.gone = None
+    self.told = ""
+    self.make_dirs(vault.folder(g.path))
+    for n in g.notes { self.vault.put(n.path, n.text) }
+    self.vault.folders = (self.vault.folders + g.folders).sort()
+    self.orders.push(disk.Restore(g.path))
+    self.found = self.vault.search(self.search)
+    match g.open {
+        Some(p) if self.vault.find(p).is_some() => self.go(p),
+        _ => self.set_tail(),
+    }
+}
+
+// A new name that a person wrote for what is being named, or None when they
+// gave up. A name with a folder in it, as `work/plan`, moves it there.
+pub fn named(mut self: App, name: Option[Str]) {
+    let Some((p, _)) = self.naming else { return }
+    self.naming = None
+    self.told = ""
+    let Some(s) = name else { return }
+    let s = s.trim()
+    if s == "" { return }
+    let bare = if s.starts_with("/") { s.slice(1, s.len()) } else if s.contains("/") { s } else { vault.within(vault.folder(p), s) }
+    let to = if vault.is_note(p) && !vault.is_note(bare) { "{bare}.md" } else { bare }
+    if self.move(p, to) { self.reveal(vault.folder(to)) } else { self.naming = Some((p, s)) }
+}
+
+// Makes a note or a folder in the folder that is open, and asks for its name.
+pub fn begin_note(mut self: App) {
+    self.look_for("")
+    let p = self.vault.free(self.folder, "Untitled")
+    if self.make(p, "") { self.naming = Some((p, vault.title(p))) }
+}
+
+pub fn begin_folder(mut self: App) {
+    self.look_for("")
+    let mut n = 1
+    let mut p = ""
+    while n == 1 || self.taken(p) {
+        p = vault.within(self.folder, if n == 1 { "New Folder" } else { "New Folder {n}" })
+        if !self.taken(p) { break }
+        n = n + 1
+    }
+    self.reveal(self.folder)
+    if self.make_folder(p) {
+        self.naming = Some((p, p.slice(if vault.folder(p) == "" { 0 } else { vault.folder(p).len() + 1 }, p.len())))
     }
 }
 
@@ -399,6 +510,7 @@ pub fn hear(mut self: App, all: List[disk.Change], folders: List[Str]) {
         self.vault.put(c.path, now)
     }
     self.vault.folders = folders
+    self.recent = self.recent.filter(|p| self.vault.find(p).is_some())
     self.found = self.vault.search(self.search)
     match (self.open, self.vault.notes.first()) {
         (Some(p), _) => self.go(p),
@@ -465,5 +577,31 @@ test "discarding" {
     a.discard("d")
     assert_eq((a.vault.notes.len(), a.vault.folders.len()), (1, 0))
     a.discard("b.md")
-    assert_eq(a.open, None)
+    assert_eq((a.open, a.recent), (None, []))
+}
+
+test "back out of the trash" {
+    let mut a = some()
+    a.visit("d/c.md")
+    a.discard("d")
+    assert_eq((a.open, a.vault.folders), (Some("b.md"), []))
+    a.restore()
+    assert_eq((a.open, a.vault.folders, a.text()), (Some("d/c.md"), ["d"], "[b](../b.md)"))
+    assert_eq(a.orders.len(), 2)
+    // once
+    a.restore()
+    assert_eq(a.orders.len(), 2)
+}
+
+test "how the window was" {
+    let mut a = some()
+    a.visit("d/c.md")
+    (a.mode, a.size) = (Writing, 20.0)
+    let s = a.seen()
+    assert_eq((s.open, s.recent, s.shown), ("d/c.md", ["d/c.md", "a.md"], ["d"]))
+    let mut b = some()
+    b.vault.drop("a.md")
+    b.begin(desk.Start { folder: "/n", folders: ["/m"], seen: Some(s) })
+    assert_eq((b.open, b.recent, b.size), (Some("d/c.md"), ["d/c.md"], 20.0))
+    assert(b.mode == Writing)
 }

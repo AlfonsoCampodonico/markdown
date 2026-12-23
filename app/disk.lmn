@@ -14,6 +14,8 @@ pub enum Order {
     MakeDir(Str),
     // into `.trash`, where a person can get it back
     Discard(Str),
+    // the last thing discarded goes back where it was
+    Restore(Str),
 }
 
 pub struct Change {
@@ -48,10 +50,19 @@ struct Waiting {
     heard: Int,
 }
 
+// What went in the trash last, and where it is there.
+struct Trashed {
+    path: Str,
+    now: Str,
+    held: Map[Str, Held],
+    folders: List[Str],
+}
+
 pub struct Keeper {
     held: Map[Str, Held],
     folders: List[Str],
     waiting: Map[Str, Waiting],
+    trashed: Option[Trashed],
     // what the last failure said, so that it is said once
     said: Str,
 }
@@ -64,7 +75,7 @@ fn stamp(fs: Fs, p: Str) -> (Int, Int) {
 }
 
 pub fn keeper(fs: Fs, v: vault.Vault) -> Keeper {
-    let mut k = Keeper { held: map(), folders: v.folders, waiting: map(), said: "" }
+    let mut k = Keeper { held: map(), folders: v.folders, waiting: map(), trashed: None, said: "" }
     for n in v.notes {
         let (at, size) = stamp(fs, n.path)
         k.held[n.path] = Held { text: n.text, stamp: at, size, told: 0, wrote: 0 }
@@ -118,17 +129,29 @@ pub fn take(mut self: Keeper, fs: Fs, o: Order) -> Result[(), IoError] {
         },
         Discard(p) => {
             self.flush(fs)?
-            discard(fs, p)?
-            self.held.remove(p)
+            let now = discard(fs, p)?
             let under = "{p}/"
-            self.held = self.held.filter(|q, _| !q.starts_with(under))
-            self.folders = self.folders.filter(|q| q != p && !q.starts_with(under))
+            let gone = |q: Str| q == p || q.starts_with(under)
+            self.trashed = Some(Trashed { path: p, now, held: self.held.filter(|q, _| gone(q)), folders: self.folders.filter(gone) })
+            self.held = self.held.filter(|q, _| !gone(q))
+            self.folders = self.folders.filter(|q| !gone(q))
+            Ok(())
+        },
+        Restore(p) => {
+            let Some(t) = self.trashed else { return Err(Failed("“{p}” is not in the trash")) }
+            if t.path != p { return Err(Failed("“{p}” is not what went in the trash last")) }
+            if fs.exists(p) { return Err(Failed("“{p}” is there already")) }
+            fs.rename(t.now, p)?
+            for (q, h) in t.held.entries() { self.held[q] = h }
+            self.folders = self.folders + t.folders
+            self.trashed = None
             Ok(())
         },
     }
 }
 
-fn discard(fs: Fs, p: Str) -> Result[(), IoError] {
+// Gives where it is now.
+fn discard(fs: Fs, p: Str) -> Result[Str, IoError] {
     if !fs.is_dir(".trash") { fs.make_dir(".trash")? }
     let base = p.slice(if vault.folder(p) == "" { 0 } else { vault.folder(p).len() + 1 }, p.len())
     let mut to = ".trash/{base}"
@@ -137,7 +160,8 @@ fn discard(fs: Fs, p: Str) -> Result[(), IoError] {
         to = if vault.is_note(base) { ".trash/{vault.title(base)} {n}.md" } else { ".trash/{base} {n}" }
         n = n + 1
     }
-    fs.rename(p, to)
+    fs.rename(p, to)?
+    Ok(to)
 }
 
 pub fn is_idle(self: Keeper) -> Bool { self.waiting.is_empty() }
@@ -315,6 +339,16 @@ test "moving and discarding" (fs: virtual Fs) {
     assert(k.take(fs, Move("e/b.md", "x.md")).is_err())
     assert_eq(k.take(fs, Discard("e/b.md")), Ok(()))
     assert_eq(fs.read(".trash/b.md"), Ok("one"))
+    assert(k.take(fs, Restore("x.md")).is_err())
+    assert_eq(k.take(fs, Restore("e/b.md")), Ok(()))
+    assert_eq(fs.read("e/b.md"), Ok("one"))
+    let _ = k.look(fs)
+    // a whole folder, which is no news either way
+    assert_eq(k.take(fs, Discard("e")), Ok(()))
+    assert(k.look(fs) == Ok(None))
+    assert_eq(k.take(fs, Restore("e")), Ok(()))
+    assert_eq(fs.read("e/b.md"), Ok("one"))
+    assert(k.look(fs) == Ok(None))
 }
 
 test "a full disk says so once, and the text is written later" (fs: virtual Fs, faults: Faults, clock: virtual Clock) {

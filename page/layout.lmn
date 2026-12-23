@@ -58,7 +58,7 @@ enum Bit {
     End,
 }
 
-fn tint() -> ui.Ink { ui.Sheer(ui.Grey, 0.16) }
+fn tint() -> ui.Ink { ui.Sheer(ui.Grey, 0.1) }
 
 fn hair() -> ui.Ink { ui.Sheer(ui.Grey, 0.4) }
 
@@ -121,10 +121,10 @@ fn bits(p: Paper, spans: List[inline.Span], at: Pen, width: Float, mut out: List
             inline.Link(url, x) => {
                 // `[x](Other note.md)` is a note
                 let to = link(url)
-                bits(p, x, { at with ink: ui.Accent, to: Some(to) }, width, mut out)
+                bits(p, x, { at with ink: ui.Blue, to: Some(to) }, width, mut out)
             },
-            inline.Wiki(note, heading, shown) => text(p, shown, { at with ink: ui.Accent, to: Some(Note(note, heading)) }, width, mut out),
-            inline.Tag(t) => text(p, "#{t}", { at with ink: ui.Accent, ground: Some(ui.Sheer(ui.Accent, 0.12)), to: Some(Tag(t)) }, width, mut out),
+            inline.Wiki(note, heading, shown) => text(p, shown, { at with ink: ui.Blue, to: Some(Note(note, heading)) }, width, mut out),
+            inline.Tag(t) => text(p, "#{t}", { at with ink: ui.Faint, to: Some(Tag(t)) }, width, mut out),
             inline.Picture(url, shown) => {
                 let to = link(url)
                 text(p, "▣\u{a0}" + shown, { at with ink: ui.Faint, ground: Some(tint()), to: Some(to) }, width, mut out)

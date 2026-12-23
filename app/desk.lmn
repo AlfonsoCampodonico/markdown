@@ -1,0 +1,74 @@
+// What the window tells the program that opened it, mac/launch.m, and hears
+// from it: a line each. The window holds one folder and can ask for no other,
+// so that one opens the next, and keeps what is to come back.
+use json
+use text
+
+// What a folder's window looked like when it was last open.
+pub struct Seen {
+    pub open: Str,
+    pub recent: List[Str],
+    pub shown: List[Str],
+    pub mode: Str,
+    pub size: Float,
+}
+
+pub enum Say {
+    // ask for a folder, or for a note in one
+    Choose,
+    // open a folder it was in before
+    Go(Str),
+    Keep(Seen),
+}
+
+pub fn line(s: Say) -> Str {
+    match s {
+        Choose => "choose",
+        Go(p) => "go {json.quote(p)}",
+        Keep(seen) => "keep {json.encode(seen)}",
+    }
+}
+
+// How the window begins.
+pub struct Start {
+    // the folder's whole path, and those that were open before it
+    pub folder: Str,
+    pub folders: List[Str],
+    pub seen: Option[Seen],
+}
+
+// What it is given is `{"folder":…,"folders":[…],"seen":{…}}`; what is not
+// there, or not as it should be, is left out.
+pub fn start(s: Str) -> Start {
+    let v = json.parse(s) ?? json.Null
+    let str = |v: Option[json.Value]| v.flat_map(|x| x.as_str()) ?? ""
+    let all = |v: Option[json.Value]| (v.flat_map(|x| x.as_list()) ?? []).flat_map(|x| x.as_str().map(|t| [t]) ?? [])
+    let seen = match v.get("seen") {
+        Some(json.Obj(f)) => {
+            let o = json.Obj(f)
+            Some(Seen { open: str(o.get("open")), recent: all(o.get("recent")), shown: all(o.get("shown")), mode: str(o.get("mode")), size: o.get("size").flat_map(|x| x.as_num()) ?? 0.0 })
+        },
+        _ => None,
+    }
+    let folder = str(v.get("folder"))
+    Start { folder, folders: all(v.get("folders")).filter(|f| f != folder), seen }
+}
+
+// The name of a folder by its path.
+pub fn name(p: Str) -> Str {
+    match p.last_index_of("/") {
+        Some(i) if i + 1 < p.len() => p.slice(i + 1, p.len()),
+        _ => p,
+    }
+}
+
+test "what is kept comes back" {
+    let seen = Seen { open: "a \"b\".md", recent: ["a.md"], shown: ["d"], mode: "both", size: 14.0 }
+    let said = line(Keep(seen))
+    assert(said.starts_with("keep \{") && !said.contains("\n"))
+    let s = start("\{\"folder\":\"/n/x\",\"folders\":[\"/n/x\",\"/n/y\",3],\"seen\":{said.slice(5, said.len())}\}")
+    assert_eq((s.folder, s.folders, s.seen), ("/n/x", ["/n/y"], Some(seen)))
+    assert_eq(start("").seen, None)
+    assert_eq(start("\{\"seen\":\{\"size\":\"x\"\}\}").seen?.size, Some(0.0))
+    assert_eq((name("/a/b c"), name("/")), ("b c", "/"))
+}

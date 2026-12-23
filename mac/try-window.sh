@@ -1,7 +1,7 @@
 #!/bin/sh
 # Pictures of the app at work, in _build/pictures: sh mac/try-window.sh LIMEN-REPO
 # Its window is worked by a script (dev/ui/drive.sh in Limen's repository),
-# in light and in dark; then Markdown.app itself is opened, as from Finder.
+# in light and in dark; then Limark.app itself is opened, as from Finder.
 set -e
 cd "$(dirname "$0")/.."
 repo=$(cd "$1" && pwd)
@@ -23,33 +23,57 @@ drive() {
 }
 
 mode=$(defaults read -g AppleInterfaceStyle 2> /dev/null || echo Light)
-# the first note, the second, typing in it, the page alone, a new name
-drive work "1500 p;1600 s0;2600 p;2700 te0 typed é ;4200 p;4300 m42;5000 p;5100 m41;5600 m1;6600 p1;6700 q1;7400 q"
-grep -rq "typed é" "$notes"
+# the first note; a new one, named in the sidebar; typing in it; the page
+# alone; a folder; and the note in the trash, with Undo
+drive work "1500 p;1600 b3;2600 p;2700 yPlans;3500 te0 # typed é ;5000 p;5100 b8;5900 p;6000 b7;6500 mNew Folder;7300 yWork;8100 mNew Note;8900 yDeep;9700 p;9800 mDelete Note;10800 p;11800 q"
+grep -q "typed é" "$notes/Plans.md"
+[ -d "$notes/Work" ] && [ ! -e "$notes/Work/Deep.md" ]
 if [ "$CI" ]; then
   defaults write -g AppleInterfaceStyle Dark
-  drive dark "1500 p;1600 s0;2600 p;2700 q"
+  drive dark "1500 p;1600 s2;2600 p;2700 q"
   [ "$mode" = Dark ] || defaults delete -g AppleInterfaceStyle
 
   # the app as Finder opens it: first asking for a folder, then with one
-  kept="$HOME/Library/Application Support/Markdown"
-  rm -rf "$kept"
-  open dist/Markdown.app
+  kept="$HOME/Library/Application Support/Limark/state.json"
+  old="$HOME/Library/Application Support/Markdown"
+  rm -rf "$(dirname "$kept")" "$old"
+  open dist/Limark.app
   sleep 6
   screencapture -x "$pics/app-asks.png" || true
   pgrep -fl -- --choose
   pkill -f -- --choose
   sleep 1
-  mkdir -p "$kept"
-  printf %s "$notes" > "$kept/folder"
-  open dist/Markdown.app
+  # the folder that version 0.1.0 kept
+  mkdir -p "$old"
+  printf %s "$notes" > "$old/folder"
+  open dist/Limark.app
   sleep 6
   screencapture -x "$pics/app-open.png" || true
-  pgrep -fl markdown-notes
-  # it closes its window first, and says that it did not quit at once
-  osascript -e 'tell application "Markdown" to quit' || true
+  pgrep -fl limark-notes
+  # what the window looked like is kept, and it opens a folder it was in
+  # before when it is asked to
+  grep -q '"open"' "$kept"
+  other=$PWD/_build/other
+  rm -rf "$other" && mkdir -p "$other"
+  echo "# Another" > "$other/Another.md"
+  python3 - "$kept" "$other" <<'P'
+import json, sys
+k = json.load(open(sys.argv[1]))
+k["folders"].append(sys.argv[2])
+json.dump(k, open(sys.argv[1], "w"))
+P
+  osascript -e 'tell application "Limark" to quit' || true
   sleep 2
-  if pgrep -fl markdown-notes; then
+  open dist/Limark.app; sleep 5
+  osascript -e 'tell application "System Events" to tell process "Limark" to click menu item "other — _build" of menu 1 of menu item "Open Recent" of menu 1 of menu bar item "File" of menu bar 1' || echo "no leave to press the menu"
+  sleep 6
+  screencapture -x "$pics/app-other.png" || true
+  pgrep -fl limark-notes
+  "$PWD/dist/Limark.app/Contents/MacOS/Limark" --folder
+  # it closes its window first, and says that it did not quit at once
+  osascript -e 'tell application "Limark" to quit' || true
+  sleep 2
+  if pgrep -fl limark-notes; then
     echo "it did not quit" >&2
     exit 1
   fi
