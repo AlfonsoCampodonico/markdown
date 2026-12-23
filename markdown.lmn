@@ -100,6 +100,7 @@ fn main(root: Root) -> Result[(), IoError] {
     if first.vault.find("Welcome.md").is_some() { first.visit("Welcome.md") }
     (first.back, first.recent) = ([], first.open.map(|p| [p]) ?? [])
     first.begin(start)
+    first.shape()
     let seen = shared(first.seen())
     if !start.homes.is_empty() { say(desk.Keep(seen.get())) }
     let orders: Chan[disk.Order] = channel(256)

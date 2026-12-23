@@ -189,6 +189,23 @@ pub fn typed(had: Draft, d: Draft) -> Draft {
     Draft { text: d.text.slice(0, d.to) + more + d.text.slice(d.to, d.text.len()), from: d.to + more.len(), to: d.to + more.len() }
 }
 
+// Where the text of the first line starts.
+pub fn text_from(s: Str) -> Int {
+    let l = start(s.slice(0, line_end(s, 0)))
+    if l.sign.starts_with("#") { l.sign.len() } else { 0 }
+}
+
+// The same as `typed` for text whose signs are not seen: taking away the last
+// letter of one takes it all away.
+pub fn typed_on_page(had: Draft, d: Draft) -> Draft {
+    if d.from != d.to || had.from != had.to || d.text.len() != had.text.len() - 1 || d.to != had.to - 1 { return typed(had, d) }
+    let a = line_start(had.text, had.to)
+    let s = start(had.text.slice(a, line_end(had.text, had.to)))
+    let at = a + s.indent.len()
+    if s.sign == "" || had.to != at + s.sign.len() || d.text.slice(0, d.to) != had.text.slice(0, d.to) { return d }
+    Draft { text: had.text.slice(0, at) + had.text.slice(had.to, had.text.len()), from: at, to: at }
+}
+
 // Ticks the box on a line, or takes the tick away.
 pub fn tick(s: Str, line: Int) -> Str {
     let mut lines = s.split("\n")
@@ -293,4 +310,15 @@ test "what a selection has already" {
     assert(is_started(d, "## ") && !is_started(d, "# "))
     assert(is_started({ d with from: 12, to: 14 }, "- [ ] "))
     assert(!is_started({ d with to: 14 }, "## "))
+}
+
+test "taking away a sign that is not seen" {
+    let back = |s: Str, at: Int| {
+        let d = typed_on_page(Draft { text: s, from: at, to: at }, Draft { text: s.slice(0, at - 1) + s.slice(at, s.len()), from: at - 1, to: at - 1 })
+        (d.text, d.to)
+    }
+    assert_eq(back("a\n## b", 5), ("a\nb", 2))
+    assert_eq(back("  - [ ] b", 8), ("  b", 2))
+    assert_eq(back("## b", 4), ("## ", 3))
+    assert_eq(text_from("# é\n"), 2)
 }

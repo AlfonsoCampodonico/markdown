@@ -58,9 +58,9 @@ enum Bit {
     End,
 }
 
-fn tint() -> ui.Ink { ui.Sheer(ui.Grey, 0.1) }
+pub fn tint() -> ui.Ink { ui.Sheer(ui.Grey, 0.1) }
 
-fn hair() -> ui.Ink { ui.Sheer(ui.Grey, 0.4) }
+pub fn hair() -> ui.Ink { ui.Sheer(ui.Grey, 0.4) }
 
 fn pen(p: Paper) -> Pen { Pen { look: marks.typed(), size: p.size, ink: ui.Plain, struck: false, ground: None, to: None } }
 
@@ -136,7 +136,7 @@ fn bits(p: Paper, spans: List[inline.Span], at: Pen, width: Float, mut out: List
 
 fn is_web(url: Str) -> Bool { url.contains("://") || url.starts_with("mailto:") || url.starts_with("tel:") }
 
-fn link(url: Str) -> Target {
+pub fn link(url: Str) -> Target {
     if is_web(url) { return Web(url) }
     let (path, heading) = match url.index_of("#") {
         Some(i) => (url.slice(0, i), url.slice(i + 1, url.len())),
@@ -251,7 +251,7 @@ fn column(p: Paper, bs: List[blocks.Block], at: Pen, width: Float, gap: Float, d
     out
 }
 
-fn heading_size(n: Int) -> Float { [1.85, 1.5, 1.25, 1.1, 1.0, 0.92].get(n - 1) ?? 1.0 }
+pub fn heading_size(n: Int) -> Float { [1.85, 1.5, 1.25, 1.1, 1.0, 0.92].get(n - 1) ?? 1.0 }
 
 fn block(p: Paper, b: blocks.Block, at: Pen, width: Float, depth: Int) -> Flow {
     let size = at.size
@@ -311,7 +311,7 @@ fn display(p: Paper, s: Str, at: Pen, width: Float) -> Flow {
     Flow { height: b.up + b.down + pad * 2.0, first: base, marks: b.marks.map(|m| marks.moved(m, x, base)), hits: [] }
 }
 
-fn colour(kind: Str) -> ui.Ink {
+pub fn colour(kind: Str) -> ui.Ink {
     match kind {
         "tip" | "hint" | "success" | "check" | "done" => ui.Green,
         "warning" | "caution" | "attention" | "question" | "help" | "faq" => ui.Orange,
@@ -493,6 +493,12 @@ fn properties(p: Paper, fields: List[(Str, Str)], at: Pen, width: Float) -> Flow
     out.first = at.size
     out.marks = [marks.Patch(0.0, 0.0, width, out.height, tint())] + out.marks
     out
+}
+
+// A block on its own, and how far under its first line it goes.
+pub fn drawn(p: Paper, b: blocks.Block, width: Float) -> (ui.Picture, Float) {
+    let one = block(p, b, pen(p), width, 0)
+    (ui.picture(width, one.height, one.marks.map(|m| marks.shape(m))), one.height - one.first)
 }
 
 // ---------- a page ----------

@@ -1,0 +1,549 @@
+// A note's text as its page while it is being written: how each part of it
+// looks, with the signs of Markdown unseen unless the caret is at them. What
+// can't be written in place, such as a table, is a picture until then.
+//
+// The text stays as it is: this only says how it is shown (`ui.Page`).
+use md/blocks
+use md/math
+use page/fonts
+use page/formula
+use page/layout
+use page/marks
+use text
+use ui
+
+pub struct Form {
+    pub looks: List[ui.Look],
+    pub blocks: List[ui.Block],
+    // where a press on a part leads, by its first byte; a box to tick is on a
+    // line counted from the note's first
+    pub targets: List[(Int, layout.Target)],
+}
+
+pub fn none() -> Form { Form { looks: [], blocks: [], targets: [] } }
+
+struct Maker {
+    p: layout.Paper,
+    width: Float,
+    s: Str,
+    b: List[Int],
+    // where each line starts
+    at: List[Int],
+    // what is selected
+    from: Int,
+    to: Int,
+    out: Form,
+}
+
+// How the text is where the reader is.
+struct Pen {
+    ink: ui.Ink,
+    size: Float,
+    bold: Bool,
+    italic: Bool,
+    struck: Bool,
+    ground: Option[ui.Ink],
+    leads: Bool,
+}
+
+fn pen() -> Pen { Pen { ink: ui.Plain, size: 1.0, bold: false, italic: false, struck: false, ground: None, leads: false } }
+
+fn is_plain(at: Pen) -> Bool { at.ink == ui.Plain && at.size == 1.0 && !at.bold && !at.italic && !at.struck && at.ground.is_none() && !at.leads }
+
+// Whether the caret is in a part or at an end of it. While more is selected,
+// only a part that has all of it shows its signs, so that the text does not
+// move under the pointer.
+fn is_near(self: Maker, a: Int, z: Int) -> Bool { self.from >= a && self.to <= z }
+
+fn put(mut self: Maker, a: Int, z: Int, at: Pen, shown: ui.Guise) {
+    if z <= a || (is_plain(at) && shown == ui.Itself) { return }
+    self.out.looks.push({ ui.look(a, z, at.ink) with size: at.size, bold: at.bold, italic: at.italic, struck: at.struck, ground: at.ground, leads: at.leads, shown: shown })
+}
+
+fn plain(mut self: Maker, a: Int, z: Int, at: Pen) { self.put(a, z, at, ui.Itself) }
+
+// Signs of Markdown, which stand back when they are seen.
+fn sign(mut self: Maker, a: Int, z: Int, near: Bool, at: Pen) {
+    self.put(a, z, { at with ink: ui.Faint, struck: false, ground: None, leads: false }, if near { ui.Itself } else { ui.Nothing })
+}
+
+fn lead(mut self: Maker, a: Int, to: layout.Target) { self.out.targets.push((a, to)) }
+
+// ---------- inside a line ----------
+
+fn byte(self: Maker, i: Int) -> Int { self.b.get(i) ?? 32 }
+
+fn has(self: Maker, i: Int, z: Int, what: Str) -> Bool { i + what.len() <= z && self.s.slice(i, i + what.len()) == what }
+
+fn next(self: Maker, i: Int, z: Int, what: Str) -> Option[Int] {
+    if i >= z { return None }
+    self.s.slice(i, z).index_of(what).map(|n| i + n)
+}
+
+fn is_word(c: Int) -> Bool { text.is_alpha(c) || text.is_digit(c) || c >= 128 }
+
+fn is_edge(c: Int) -> Bool { text.is_space(c) || c == 40 || c == 44 }
+
+// Where emphasis that starts with `what` at `i` ends: at the next such sign
+// that has text right before it, and is not in code.
+fn close(self: Maker, i: Int, z: Int, what: Str) -> Option[Int] {
+    let n = what.len()
+    let c = self.byte(i)
+    if text.is_space(self.byte(i + n)) || i + n >= z { return None }
+    let mut j = i + n
+    while j < z {
+        let d = self.byte(j)
+        if d == 92 {
+            j = j + 2
+        } else if d == 96 && let Some(e) = self.next(j + 1, z, "`") {
+            j = e + 1
+        } else if d == c {
+            let mut e = j
+            while e < z && self.byte(e) == c { e = e + 1 }
+            // the last of them, as in `**a *b***`
+            let long = e - j
+            if long >= n && (long != 2 || n != 1) && !text.is_space(self.byte(j - 1)) && (c != 95 || !is_word(self.byte(e))) { return Some(e - n) }
+            j = e
+        } else {
+            j = j + 1
+        }
+    }
+    None
+}
+
+fn within(mut self: Maker, a: Int, z: Int, at: Pen) {
+    let mut i = a
+    // where text that is not put yet starts
+    let mut held = a
+    while i < z {
+        let c = self.b[i]
+        let end = match c {
+            92 => {
+                let d = self.byte(i + 1)
+                if i + 1 < z && !is_word(d) && !text.is_space(d) {
+                    self.plain(held, i, at)
+                    self.sign(i, i + 1, self.is_near(i, i + 2), at)
+                    held = i + 1
+                }
+                i = (i + 2).min(z)
+                continue
+            },
+            96 => self.code(held, i, z, at),
+            36 => self.formula(held, i, z, at),
+            91 | 33 => self.link(held, i, z, at),
+            42 | 95 | 126 | 61 => self.emphasis(held, i, z, at),
+            35 if i == a || is_edge(self.byte(i - 1)) => self.tag(held, i, z, at),
+            104 if !at.leads && (i == a || is_edge(self.byte(i - 1))) && (self.has(i, z, "http://") || self.has(i, z, "https://")) => self.web(held, i, z, at),
+            _ => None,
+        }
+        match end {
+            Some(e) => {
+                i = e
+                held = e
+            },
+            None => { i = i + 1 },
+        }
+    }
+    self.plain(held, z, at)
+}
+
+// Each of these puts what is held and one part, and gives where that ends.
+
+fn code(mut self: Maker, held: Int, i: Int, z: Int, at: Pen) -> Option[Int] {
+    let mut n = i
+    while n < z && self.b[n] == 96 { n = n + 1 }
+    let e = self.next(n, z, self.s.slice(i, n))?
+    let end = e + n - i
+    let near = self.is_near(i, end)
+    self.plain(held, i, at)
+    self.sign(i, n, near, at)
+    self.plain(n, e, { at with ground: Some(layout.tint()), italic: false })
+    self.sign(e, end, near, at)
+    Some(end)
+}
+
+fn formula(mut self: Maker, held: Int, i: Int, z: Int, at: Pen) -> Option[Int] {
+    let n = if self.has(i, z, "$$") { 2 } else { 1 }
+    let e = self.next(i + n, z, if n == 2 { "$$" } else { "$" })?
+    // `$5 and $6` are prices
+    if e == i + n || text.is_space(self.b[i + n]) || text.is_space(self.b[e - 1]) { return None }
+    let end = e + n
+    self.plain(held, i, at)
+    if self.is_near(i, end) {
+        self.plain(i, end, { at with ink: ui.Pink })
+    } else {
+        let size = self.p.size * at.size
+        let b = formula.set(math.parse(self.s.slice(i + n, e)), formula.Style { fonts: self.p.fonts, size, open: false, ink: at.ink })
+        self.put(i, end, at, ui.Instead(boxed(b), b.down + 1.0))
+    }
+    Some(end)
+}
+
+// With a little more on every side, for what leans out of its box.
+fn boxed(b: marks.Box) -> ui.Picture {
+    ui.picture(b.width + 2.0, b.up + b.down + 2.0, b.marks.map(|m| marks.shape(marks.moved(m, 1.0, b.up + 1.0))))
+}
+
+fn link(mut self: Maker, held: Int, i: Int, z: Int, at: Pen) -> Option[Int] {
+    if at.leads { return None }
+    let i0 = i
+    let i = if self.b[i] == 33 { i + 1 } else { i }
+    if self.byte(i) != 91 || i >= z { return None }
+    let blue = { at with ink: ui.Blue, leads: true }
+    if self.has(i, z, "[[") {
+        let e = self.next(i + 2, z, "]]")?
+        let end = e + 2
+        let whole = self.s.slice(i + 2, e)
+        if whole.trim() == "" { return None }
+        self.plain(held, i0, at)
+        if self.is_near(i0, end) {
+            self.sign(i0, i + 2, true, at)
+            self.plain(i + 2, e, { blue with leads: false })
+            self.sign(e, end, true, at)
+            return Some(end)
+        }
+        let shown = match whole.index_of("|") {
+            Some(n) => i + 2 + n + 1,
+            None => i + 2,
+        }
+        let target = whole.slice(0, whole.index_of("|") ?? whole.len())
+        let (note, heading) = match target.index_of("#") {
+            Some(n) => (target.slice(0, n), target.slice(n + 1, target.len())),
+            None => (target, ""),
+        }
+        self.sign(i0, shown, false, at)
+        self.lead(shown, layout.Note(note, heading))
+        self.plain(shown, e, blue)
+        self.sign(e, end, false, at)
+        return Some(end)
+    }
+    let m = self.next(i + 1, z, "](")?
+    let e = self.next(m + 2, z, ")")?
+    let end = e + 1
+    if m == i + 1 && !self.is_near(i0, end) && self.s.slice(m + 2, e) == "" { return None }
+    let near = self.is_near(i0, end)
+    self.plain(held, i0, at)
+    if near {
+        self.sign(i0, i + 1, true, at)
+        self.within(i + 1, m, { blue with leads: false })
+        self.sign(m, end, true, at)
+        return Some(end)
+    }
+    let url = self.s.slice(m + 2, e)
+    let url = url.slice(0, url.index_of(" \"") ?? url.len())
+    self.sign(i0, i + 1, false, at)
+    self.lead(i + 1, layout.link(url))
+    // one part of its own, wherever it is pressed
+    self.plain(i + 1, m, blue)
+    self.sign(m, end, false, at)
+    Some(end)
+}
+
+fn emphasis(mut self: Maker, held: Int, i: Int, z: Int, at: Pen) -> Option[Int] {
+    let c = self.b[i]
+    let mut n = 1
+    while i + n < z && self.b[i + n] == c { n = n + 1 }
+    let n = n.min(3)
+    let what = self.s.slice(i, i + n)
+    let own = match what {
+        "***" | "___" => { at with bold: true, italic: true },
+        "**" | "__" => { at with bold: true },
+        "*" | "_" => { at with italic: true },
+        "~~" => { at with struck: true, ink: ui.Faint },
+        "==" => { at with ground: Some(ui.Sheer(ui.Yellow, 0.35)) },
+        _ => { return None },
+    }
+    if c == 95 && i > 0 && is_word(self.byte(i - 1)) { return None }
+    let e = self.close(i, z, what)?
+    let end = e + n
+    let near = self.is_near(i, end)
+    self.plain(held, i, at)
+    self.sign(i, i + n, near, at)
+    self.within(i + n, e, own)
+    self.sign(e, end, near, at)
+    Some(end)
+}
+
+fn tag(mut self: Maker, held: Int, i: Int, z: Int, at: Pen) -> Option[Int] {
+    let mut e = i + 1
+    while e < z && (is_word(self.b[e]) || self.b[e] == 45 || self.b[e] == 95 || self.b[e] == 47) { e = e + 1 }
+    let name = self.s.slice(i + 1, e)
+    // `#1` is a number
+    if !name.bytes().any(|c| text.is_alpha(c) || c >= 128) { return None }
+    let near = self.is_near(i, e)
+    self.plain(held, i, at)
+    if !near { self.lead(i, layout.Tag(name)) }
+    self.plain(i, e, { at with ink: ui.Faint, leads: !near })
+    Some(e)
+}
+
+fn web(mut self: Maker, held: Int, i: Int, z: Int, at: Pen) -> Option[Int] {
+    let mut e = i
+    while e < z && !is_edge(self.b[e]) && self.b[e] != 41 { e = e + 1 }
+    while e > i && [46, 44, 59, 58, 33, 63].contains(self.b[e - 1]) { e = e - 1 }
+    let near = self.is_near(i, e)
+    self.plain(held, i, at)
+    if !near { self.lead(i, layout.Web(self.s.slice(i, e))) }
+    self.plain(i, e, { at with ink: ui.Blue, leads: !near })
+    Some(e)
+}
+
+// ---------- blocks ----------
+
+// Where each line starts, and one after the last.
+fn starts(b: List[Int]) -> List[Int] {
+    let mut out = [0]
+    for (i, c) in b.with_index() { if c == 10 { out.push(i + 1) } }
+    out.push(b.len() + 1)
+    out
+}
+
+fn step(self: Maker) -> Float { self.p.size * 1.7 }
+
+// What a list has before an item, as wide as its text starts further in.
+fn bullet(self: Maker, depth: Int) -> ui.Guise {
+    let size = self.p.size
+    let (x, y) = (self.step() - size * 0.95, size * 0.68)
+    let shape = match depth % 3 {
+        0 => ui.Disc(x, y, size * 0.17, ui.Faint),
+        1 => ui.Ring(x, y, size * 0.16, 1.0, ui.Faint),
+        _ => ui.Box(x - size * 0.14, y - size * 0.14, size * 0.28, size * 0.28, ui.Faint),
+    }
+    ui.Instead(ui.picture(self.step(), size * 1.2, [shape]), size * 0.24)
+}
+
+fn tickbox(self: Maker, on: Bool) -> ui.Guise {
+    let size = self.p.size
+    let side = size * 0.95
+    let (x, y) = (self.step() - side - size * 0.5, size * 0.17)
+    let shapes = if on {
+        [ui.Box(x, y, side, side, ui.Accent), ui.Stroke([(x + side * 0.22, y + side * 0.52), (x + side * 0.43, y + side * 0.73), (x + side * 0.78, y + side * 0.28)], size * 0.11, ui.Rgb(255, 255, 255))]
+    } else {
+        [ui.Stroke([(x, y), (x + side, y), (x + side, y + side), (x, y + side), (x, y)], 1.2, ui.Faint)]
+    }
+    ui.Instead(ui.picture(self.step(), size * 1.2, shapes), size * 0.24)
+}
+
+// What starts a line of a list: how far it goes, how far the sign is in, the
+// number for a numbered one, and whether a box after it is ticked.
+struct Item {
+    at: Int,
+    end: Int,
+    number: Bool,
+    box: Option[Bool],
+}
+
+fn item(self: Maker, a: Int, z: Int) -> Option[Item] {
+    let mut i = a
+    while i < z && (self.b[i] == 32 || self.b[i] == 9) { i = i + 1 }
+    let mut e = i
+    let c = self.byte(i)
+    let number = text.is_digit(c)
+    if i < z && (c == 45 || c == 42 || c == 43) {
+        e = i + 1
+    } else {
+        while e < z && text.is_digit(self.b[e]) { e = e + 1 }
+        if e == i || e - i > 9 || (self.byte(e) != 46 && self.byte(e) != 41) || e >= z { return None }
+        e = e + 1
+    }
+    if e >= z || self.b[e] != 32 { return None }
+    e = e + 1
+    let box = if self.has(e, z, "[ ] ") { Some(false) } else if self.has(e, z, "[x] ") || self.has(e, z, "[X] ") { Some(true) } else { None }
+    Some(Item { at: i, end: if box.is_some() { e + 4 } else { e }, number, box })
+}
+
+// Lines of lists and quotes, one by one, from byte `a` of each: past the signs
+// of a quote they are in.
+fn items(mut self: Maker, lines: List[(Int, Int, Int)], inset: Float, under: Pen, edge: Option[ui.Block]) {
+    // how far in each list is that the line is in
+    let mut open: List[Int] = []
+    let mut code = ""
+    for (line, a, z) in lines {
+        let base = if let Some(e) = edge { e } else { ui.block(a, z) }
+        let set = |inset: Float, hang: Float| { base with from: self.at[line], to: z, inset: inset, hang: hang }
+        let own = self.s.slice(a, z).trim()
+        let sign = own.slice(0, 3)
+        let deep = inset + self.step() * open.len().to_float()
+        if code != "" || sign == "```" || sign == "~~~" {
+            let fence = sign == code || code == ""
+            if code == "" { code = sign } else if sign == code { code = "" }
+            self.out.blocks.push({ set(deep, 0.0) with ground: Some(base.ground ?? layout.tint()) })
+            if fence { self.sign(a, z, true, under) }
+            continue
+        }
+        let Some(it) = self.item(a, z) else {
+            if own == "" { if edge.is_some() { self.out.blocks.push(set(inset, 0.0)) } } else {
+                let mut i = a
+                while i < z && self.b[i] == 32 { i = i + 1 }
+                if i == a { open = [] }
+                self.sign(a, i, false, under)
+                let deep = inset + self.step() * open.len().to_float()
+                if deep > 0.0 || edge.is_some() { self.out.blocks.push(set(deep, 0.0)) }
+                self.within(i, z, under)
+            }
+            continue
+        }
+        let column = it.at - a
+        while !open.is_empty() && open[open.len() - 1] >= column { open = open.take(open.len() - 1) }
+        open.push(column)
+        let deep = inset + self.step() * open.len().to_float()
+        self.sign(a, it.at, false, under)
+        let mut hang = self.step()
+        let mut at = under
+        match it.box {
+            Some(on) => {
+                self.lead(it.at, layout.Toggle(line))
+                self.put(it.at, it.end, { pen() with leads: true }, self.tickbox(on))
+                if on { at = { under with ink: ui.Faint, struck: true } }
+            },
+            None => if it.number {
+                hang = self.p.fonts.width(self.s.slice(it.at, it.end), self.p.size, marks.typed())
+                self.plain(it.at, it.end, { under with ink: ui.Faint })
+            } else {
+                self.put(it.at, it.end, under, self.bullet(open.len() - 1))
+            },
+        }
+        self.out.blocks.push(set(if hang > deep { hang } else { deep }, hang))
+        self.within(it.end, z, at)
+    }
+}
+
+fn quote(mut self: Maker, lines: List[(Int, Int, Int)], block: blocks.Block) {
+    let mut inner: List[(Int, Int, Int)] = []
+    let mut first = true
+    let kind = match block {
+        blocks.Callout(k, _, _) => k,
+        _ => "",
+    }
+    let edge = { ui.block(0, 0) with side: Some(if kind == "" { layout.hair() } else { layout.colour(kind) }), ground: if kind == "" { None } else { Some(ui.Sheer(layout.colour(kind), 0.12)) } }
+    let inset = self.p.size * 1.2
+    let last = lines.len() - 1
+    for (n, (line, a, z)) in lines.with_index() {
+        let mut i = a
+        while i < z && (self.b[i] == 32 || self.b[i] == 62) { i = i + 1 }
+        self.sign(a, i, self.from == self.to && self.from > a && self.from < i, pen())
+        if first && kind != "" && let Some(e) = self.next(i, z, "]") {
+            let own = { pen() with ink: layout.colour(kind), bold: true }
+            let end = if self.byte(e + 1) == 32 && e + 1 < z { e + 2 } else { e + 1 }
+            if self.is_near(i, end) || end >= z {
+                self.plain(i, end, { own with ink: ui.Sheer(layout.colour(kind), 0.6) })
+            } else {
+                self.sign(i, end, false, own)
+            }
+            self.within(end, z, own)
+            self.out.blocks.push({ edge with from: a, to: z, inset: inset, before: self.p.size * 0.4 })
+        } else {
+            inner.push((line, i, z))
+        }
+        first = false
+    }
+    self.items(inner, inset, pen(), Some(edge))
+}
+
+// A block that is a picture until the caret is in it.
+fn drawn(mut self: Maker, a: Int, z: Int, block: blocks.Block, ink: ui.Ink) {
+    if self.is_near(a, z) {
+        self.plain(a, z, { pen() with ink: ink })
+        self.out.blocks.push({ ui.block(a, z) with ground: Some(layout.tint()), inset: self.p.size * 0.6 })
+        return
+    }
+    let (picture, drop) = layout.drawn(self.p, block, self.width)
+    self.put(a, z, pen(), ui.Instead(picture, drop))
+}
+
+pub fn form(p: layout.Paper, doc: blocks.Doc, s: Str, from: Int, to: Int, width: Float) -> Form {
+    let b = s.bytes()
+    let at = starts(b)
+    let mut m = Maker { p, width, s, b, at, from, to, out: Form { looks: [], blocks: [], targets: [] } }
+    for c in doc.chunks {
+        // without the empty lines after it
+        let mut end = c.end
+        while end > c.line + 1 && s.slice(at[end - 1], at[end] - 1).trim() == "" { end = end - 1 }
+        let (a, z) = (at[c.line], at[end] - 1)
+        let lines = (c.line..<end).map(|i| (i, at[i], at[i + 1] - 1))
+        match c.block {
+            blocks.Heading(n, _) => {
+                let own = { pen() with size: layout.heading_size(n), bold: true, ink: if n == 6 { ui.Faint } else { ui.Plain } }
+                let (_, a, z) = lines[0]
+                let mut i = a
+                while i < z && b[i] == 35 { i = i + 1 }
+                if i > a && i < z && b[i] == 32 { i = i + 1 }
+                // not where its text starts, so that a note opens as it looks
+                m.sign(a, i, from == to && from >= a && from < i, own)
+                m.within(i, z, own)
+                // a line of `=` under it
+                for (_, a, z) in lines.skip(1) { m.sign(a, z, true, pen()) }
+                m.out.blocks.push({ ui.block(a, z) with before: if a == 0 { 0.0 } else { p.size * (if n < 3 { 0.8 } else { 0.5 }) }, after: p.size * 0.2 })
+            },
+            blocks.Para(_) => {
+                for (_, a, z) in lines { m.within(a, z, pen()) }
+            },
+            blocks.Fenced(_, _) => {
+                let sign = s.slice(a, z).trim().slice(0, 3)
+                let fenced = sign == "```" || sign == "~~~"
+                let near = m.is_near(a, z) || !fenced
+                let edge = p.size * 0.6
+                m.out.blocks.push({ ui.block(a, z) with ground: Some(layout.tint()), inset: p.size * 0.9, before: edge, after: edge })
+                if fenced && lines.len() > 1 {
+                    let (_, a, z) = lines[0]
+                    // unseen with its line's end, so that it leaves no empty one
+                    m.sign(a, if near { z } else { z + 1 }, near, pen())
+                    let (_, a, z) = lines[lines.len() - 1]
+                    if s.slice(a, z).trim().starts_with(sign) && lines.len() > 2 { m.sign(if near { a } else { a - 1 }, z, near, pen()) }
+                }
+            },
+            blocks.Formula(_) => m.drawn(a, z, c.block, ui.Pink),
+            blocks.Table(_) | blocks.Front(_) => m.drawn(a, z, c.block, ui.Plain),
+            blocks.Rule => m.drawn(a, z, c.block, ui.Faint),
+            blocks.Quote(_) | blocks.Callout(_, _, _) => m.quote(lines, c.block),
+            blocks.Items(_, _) => m.items(lines, 0.0, pen(), None),
+        }
+    }
+    m.out.looks = m.out.looks.sort_by(|l| l.from)
+    m.out.blocks = m.out.blocks.sort_by(|l| l.from)
+    m.out
+}
+
+fn some(s: Str, at: Int) -> Form {
+    form(layout.Paper { fonts: fonts.load(), size: 14.0, refs: map() }, blocks.parse(s), s, at, at, 500.0)
+}
+
+// What is seen of a text, with `▣` for a picture.
+fn seen(s: Str, at: Int) -> Str {
+    let mut out = ""
+    let mut i = 0
+    for l in some(s, at).looks {
+        out = out + s.slice(i, l.from) + (match l.shown {
+            ui.Nothing => "",
+            ui.Instead(_, _) => "▣",
+            _ => s.slice(l.from, l.to),
+        })
+        i = l.to
+    }
+    out + s.slice(i, s.len())
+}
+
+test "signs are unseen until the caret is there" {
+    let s = "# Tea\na **b *c*** `d` ~~e~~ \\*\n[x](http://a.b) [[n#h|m]]"
+    assert_eq(seen(s, 7), "Tea\na b c d e *\nx m")
+    assert_eq(seen(s, 0).slice(0, 5), "# Tea")
+    assert_eq(seen(s, 9), "Tea\na **b c** d e *\nx m")
+    assert_eq(seen("a_b_c 2 * 3 * 4 $5 or $6", 24), "a_b_c 2 * 3 * 4 $5 or $6")
+}
+
+test "lists, boxes and pictures" {
+    assert_eq(seen("- a\n  - [x] b\n1. c\n\nd $x$ e", 21), "▣a\n▣b\n1. c\n\nd ▣ e")
+    let f = some("- a\n  - [x] b", 0)
+    assert_eq(f.targets, [(6, layout.Toggle(1))])
+    assert_eq(f.blocks.map(|b| (b.from, b.to)), [(0, 3), (4, 13)])
+    let t = "x\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\ny"
+    assert_eq(seen(t, 0), "x\n\n▣\n\ny")
+    assert_eq(seen(t, 5), t)
+}
+
+test "quotes and code" {
+    assert_eq(seen("> [!tip] A\n> b\n> - c", 20), "A\nb\n▣c")
+    assert_eq(seen("a\n\n```sh\nx\n```\nb", 0), "a\n\nx\nb")
+    assert_eq(seen("a\n\n```sh\nx\n```\nb", 9), "a\n\n```sh\nx\n```\nb")
+    assert_eq(some("> a\n> b", 0).blocks.map(|b| (b.from, b.to)), [(0, 3), (4, 7)])
+}

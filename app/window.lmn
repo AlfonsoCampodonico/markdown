@@ -24,6 +24,8 @@ pub enum Msg {
     Pick(Int),
     Search(Str),
     Wrote(Str, Int, Int),
+    // a part of the page that leads somewhere, by its first byte
+    Led(Int),
     Hear(ui.Input),
     // the name written in the sidebar, or None
     Named(Option[Str]),
@@ -217,9 +219,10 @@ fn menus(a: state.App) -> List[ui.Menu[Msg]] {
             format("Move Out", "[", "out"),
         ]),
         ui.Menu("View", [
-            ui.Tick("Text", "1", a.mode == state.Writing, Do("writing")),
-            ui.Tick("Text and Page", "2", a.mode == state.Both, Do("both")),
-            ui.Tick("Page", "3", a.mode == state.Reading, Do("reading")),
+            ui.Tick("Page", "1", a.mode == state.Paged, Do("paged")),
+            ui.Tick("Markdown", "2", a.mode == state.Writing, Do("writing")),
+            ui.Tick("Markdown and Page", "3", a.mode == state.Both, Do("both")),
+            ui.Tick("Reading", "4", a.mode == state.Reading, Do("reading")),
             ui.Line,
             item("Larger", "+", "larger"),
             item("Smaller", "-", "smaller"),
@@ -240,9 +243,8 @@ fn tools(a: state.App) -> List[ui.Tool[Msg]] {
         tool(true, ui.Compose, "New Note", "new"),
         tool(!a.homes.is_empty(), ui.Folder, "Add a Folder", "add"),
         ui.Space,
-        ui.Mode(ui.AlignLeft, "Text", a.mode == state.Writing, Do("writing")),
-        ui.Mode(ui.Columns, "Text and Page", a.mode == state.Both, Do("both")),
-        ui.Mode(ui.Document, "Page", a.mode == state.Reading, Do("reading")),
+        ui.Mode(ui.Document, "Page", a.mode == state.Paged, Do("paged")),
+        ui.Mode(ui.Code, "Markdown", a.mode == state.Writing, Do("writing")),
     ]
 }
 
@@ -287,6 +289,10 @@ fn inks(s: Str) -> List[(Int, Int, ui.Ink)] {
 pub fn view(a: state.App) -> ui.Node[Msg] {
     let page = ui.Canvas(board(a), "The page", [], |i| Hear(i))
     let body = match a.open {
+        Some(p) if a.mode == state.Paged => {
+            let page = { ui.draft(p, a.text(), a.from, a.to) with looks: a.form.looks, blocks: a.form.blocks, size: a.size, measure: a.page_width() }
+            ui.Page(page, "The note’s text", |s, from, to| Wrote(s, from, to), |at| Led(at))
+        },
         Some(p) if a.mode != state.Reading => {
             let s = a.text()
             let editor = ui.Grow(ui.Editor({ ui.draft(p, s, a.from, a.to) with inks: inks(s) }, "The note’s text", |s, from, to| Wrote(s, from, to)))
@@ -310,6 +316,11 @@ pub fn view(a: state.App) -> ui.Node[Msg] {
 // ---------- what each message does ----------
 
 pub fn step(mut a: state.App, m: Msg) {
+    act(mut a, m)
+    a.shape()
+}
+
+fn act(mut a: state.App, m: Msg) {
     match m {
         Do(id) => {
             a.told = ""
@@ -341,7 +352,11 @@ pub fn step(mut a: state.App, m: Msg) {
             }
         },
         Search(s) => a.look_for(s),
-        Wrote(s, from, to) => a.write(edit.typed(a.draft(), edit.Draft { text: s, from, to })),
+        Wrote(s, from, to) => {
+            let d = edit.Draft { text: s, from, to }
+            a.write(if a.mode == state.Paged { edit.typed_on_page(a.draft(), d) } else { edit.typed(a.draft(), d) })
+        },
+        Led(at) => if let Some((_, to)) = a.form.targets.find(|t| t.0 == at) { go_to(mut a, to, 0) },
         Hear(what) => hear(mut a, what),
         Named(name) => a.named(name),
         News(root, disk.Changed(all, folders)) => a.hear(root, all, folders),
@@ -397,6 +412,7 @@ fn command(mut a: state.App, id: Str) {
         "rename-folder" => if a.folder != "" && !a.vault.is_root(a.folder) { name_it(mut a, a.folder, desk.name(a.folder)) },
         "delete" => if let Some(p) = a.open { a.discard(p) },
         "delete-folder" => if a.folder != "" { a.discard(a.folder) },
+        "paged" => view_as(mut a, state.Paged),
         "writing" => view_as(mut a, state.Writing),
         "both" => view_as(mut a, state.Both),
         "reading" => view_as(mut a, state.Reading),
@@ -434,6 +450,21 @@ fn formatted(d: edit.Draft, id: Str) -> Option[edit.Draft] {
     })
 }
 
+// Does what a press on the page leads to; `first` is the line that those of a
+// box are counted from.
+fn go_to(mut a: state.App, to: layout.Target, first: Int) {
+    match to {
+        layout.Toggle(line) => a.toggle(first + line),
+        layout.Note(name, heading) => a.follow_link(name, heading),
+        layout.Tag(t) => a.look_for("#{t}"),
+        layout.Web(url) => {
+            // the sandbox lets no other program be opened from here
+            a.tasks.push(state.Copy(url))
+            a.told = "Copied {url}"
+        },
+    }
+}
+
 fn hear(mut a: state.App, what: ui.Input) {
     match what {
         ui.Sized(w, h) => {
@@ -446,17 +477,7 @@ fn hear(mut a: state.App, what: ui.Input) {
             a.scroll_to(a.scroll)
         },
         ui.Wheel(_, dy) => a.scroll_to(a.scroll + dy),
-        ui.Down(x, y, _, _) => match target(a, x, y) {
-            Some((layout.Toggle(line), first)) => a.toggle(first + line),
-            Some((layout.Note(name, heading), _)) => a.follow_link(name, heading),
-            Some((layout.Tag(t), _)) => a.look_for("#{t}"),
-            Some((layout.Web(url), _)) => {
-                // the sandbox lets no other program be opened from here
-                a.tasks.push(state.Copy(url))
-                a.told = "Copied {url}"
-            },
-            None => {},
-        },
+        ui.Down(x, y, _, _) => if let Some((to, first)) = target(a, x, y) { go_to(mut a, to, first) },
         ui.Pressed(key, _) => {
             let page = a.height * 0.9
             match key {
@@ -477,6 +498,8 @@ fn opened() -> ui.Trial[state.App, Msg] {
     let n = |p: Str, t: Str| vault.Note { path: p, text: t }
     let v = vault.Vault { notes: [n("a.md", "to [[b]] #home\n\n- [ ] do"), n("work/b.md", "# B\ntea")], folders: ["work"], roots: [] }
     let mut t = ui.start(state.launch(v, fonts.load()), view, step)
+    // what these tests look at is drawn beside the text
+    assert(t.menu("Markdown and Page"))
     assert(t.hear("The page", ui.Sized(500.0, 400.0)))
     t
 }
@@ -506,7 +529,7 @@ test "writing a note, and its page" {
     assert(t.menu("Bold"))
     assert_eq((t.state.text(), t.state.to), ("- one\n- ****", 10))
     assert_eq(t.state.page.slabs.len(), 1)
-    assert(t.menu("Page"))
+    assert(t.menu("Reading"))
     assert(!t.write("The note’s text", "", 0, 0))
     assert(!t.menu("Bold"))
 }
@@ -612,4 +635,15 @@ test "the bar beside a selection" {
     assert_eq(t.state.text(), "## one two")
     assert(t.click("Heading 2"))
     assert_eq(t.state.text(), "one two")
+}
+
+test "writing on the page" {
+    let v = vault.Vault { notes: [vault.Note { path: "a.md", text: "# A\n\n- [ ] do [[b]]" }, vault.Note { path: "b.md", text: "tea" }], folders: [], roots: [] }
+    let mut t = ui.start(state.launch(v, fonts.load()), view, step)
+    assert(t.write("The note’s text", "# A\n\n- [ ] do [[b]]", 1, 1))
+    assert(t.press("The note’s text", 7))
+    assert_eq(t.state.text(), "# A\n\n- [x] do [[b]]")
+    assert(t.press("The note’s text", 16))
+    assert_eq(t.state.open, Some("b.md"))
+    assert(!t.press("The note’s text", 0))
 }
