@@ -2,6 +2,8 @@
 
 A native Markdown editor for macOS, written in [Limen](https://github.com/AlfonsoCampodonico/limen-lang).
 
+![A note beside its page](docs/mac-note.png)
+
 It opens a folder of plain `.md` files. The text is on the left and its page is on the right, drawn as you type.
 
 - **Folders and notes** in the sidebar, with search over every note.
