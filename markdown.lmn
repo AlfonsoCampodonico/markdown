@@ -31,7 +31,7 @@ fn colours() -> List[(ui.Ink, ui.Ink, ui.Ink)] {
         (ui.Plain, ui.Rgb(10, 10, 10), ui.Rgb(250, 250, 250)),
         (ui.Faint, ui.Rgb(115, 115, 115), ui.Rgb(140, 140, 140)),
         (ui.Grey, ui.Rgb(115, 115, 115), ui.Rgb(140, 140, 140)),
-        (ui.Accent, ui.Rgb(0, 159, 255), ui.Rgb(0, 159, 255)),
+        (ui.Accent, ui.Rgb(0, 122, 204), ui.Rgb(0, 159, 255)),
         (ui.Blue, ui.Rgb(0, 122, 204), ui.Rgb(0, 159, 255)),
         (ui.Orange, ui.Rgb(213, 81, 47), ui.Rgb(255, 133, 94)),
         (ui.Green, ui.Rgb(25, 135, 57), ui.Rgb(94, 204, 113)),
