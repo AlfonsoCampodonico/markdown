@@ -24,7 +24,7 @@ pub fn set(t: math.Tex, st: Style) -> marks.Box {
     match t {
         math.Sign(s, _, face) => letters(s, look(face), st),
         math.Words(s, face) => letters(s, look(face), st),
-        math.Name(s, _) => letters(s, marks.plain(), st),
+        math.Name(s, _) => letters(s, marks.typed(), st),
         math.Large(s, _) => large(s, st),
         math.Group(xs) => line(xs, st),
         math.Space(em) => marks.space(em * size),
@@ -50,9 +50,10 @@ pub fn set(t: math.Tex, st: Style) -> marks.Box {
 
 fn look(f: math.Face) -> marks.Look {
     match f {
-        math.Upright => marks.plain(),
-        math.Slanted => { marks.plain() with italic: true },
-        math.Heavy => { marks.plain() with bold: true },
+        // in the notes' own letters, so that a formula is of the page
+        math.Upright => marks.typed(),
+        math.Slanted => { marks.typed() with italic: true },
+        math.Heavy => { marks.typed() with bold: true },
         math.Typed => marks.typed(),
     }
 }

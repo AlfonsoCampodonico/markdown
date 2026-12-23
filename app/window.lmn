@@ -201,9 +201,7 @@ fn menus(a: state.App) -> List[ui.Menu[Msg]] {
         ] + (if several { a.homes.map(|h| ui.Item("Close “{h.name}”", "", Close(h.path))) + [ui.Line] } else { [] }) + [
             when(open, item("Save a Copy…", "shift+S", "export")),
             when(open, item("Copy Link to Note", "", "copy-link")),
-            when(open, ui.Tick("Favorite", "D", a.open.map(|p| a.favorites.contains(p)) ?? false, Do("favorite"))),
-            when(open, ui.Submenu(ui.Menu("Icon", badge.icons().map(|i| ui.Tick(badge.titled(i.0), "", badge.field(a.text(), "icon") == i.0, Mark("icon", i.0)))))),
-            when(open, ui.Submenu(ui.Menu("Icon Color", badge.colors().map(|c| ui.Tick(badge.titled(c.0), "", badge.field(a.text(), "color") == c.0, Mark("color", c.0)))))),
+        ] + dress(a) + [
             ui.Line,
             // which folders they reach, then how each is set up
             when(known, ui.Submenu(ui.Menu("Assistants", a.homes.map(|h| ui.Tick("Share “{h.name}”", "", h.shared, Share(h.path))) + [
@@ -245,11 +243,7 @@ fn menus(a: state.App) -> List[ui.Menu[Msg]] {
             format("Move In", "]", "in"),
             format("Move Out", "[", "out"),
         ]),
-        ui.Menu("View", [
-            ui.Tick("Page", "1", a.mode == state.Paged, Do("paged")),
-            ui.Tick("Markdown", "2", a.mode == state.Writing, Do("writing")),
-            ui.Tick("Markdown and Page", "3", a.mode == state.Both, Do("both")),
-            ui.Tick("Reading", "4", a.mode == state.Reading, Do("reading")),
+        ui.Menu("View", ways(a) + [
             ui.Line,
             item("Larger", "+", "larger"),
             item("Smaller", "-", "smaller"),
@@ -269,9 +263,50 @@ fn tools(a: state.App) -> List[ui.Tool[Msg]] {
     [
         tool(!a.back.is_empty(), ui.Back, "Back", "back"),
         tool(!a.forward.is_empty(), ui.Forward, "Forward", "forward"),
-        ui.Space,
-        ui.Mode(ui.Document, "Page", a.mode == state.Paged, Do("paged")),
-        ui.Mode(ui.Code, "Markdown", a.mode == state.Writing, Do("writing")),
+        ui.Trail(trail(a)),
+    ] + (if a.open.is_some() { [ui.More(ui.Dots, "More", more(a))] } else { [] })
+}
+
+// The folders that lead to the note, and the note.
+fn trail(a: state.App) -> List[ui.Place] {
+    let bare = |s: Str| ui.Noted(s, "")
+    let Some(p) = a.open else { return [bare("Limark")] }
+    let home = if a.vault.roots.is_empty() { a.homes.take(1).map(|h| h.name) } else { [] }
+    (home + vault.folder(p).split("/").filter(|s| s != "")).map(|s| bare(s)) + [badge.place(vault.title(p), a.text())]
+}
+
+// The ways to see a note, each on or not.
+fn ways(a: state.App) -> List[ui.Entry[Msg]] {
+    [
+        ui.Tick("Page", "1", a.mode == state.Paged, Do("paged")),
+        ui.Tick("Markdown", "2", a.mode == state.Writing, Do("writing")),
+        ui.Tick("Markdown and Page", "3", a.mode == state.Both, Do("both")),
+        ui.Tick("Reading", "4", a.mode == state.Reading, Do("reading")),
+    ]
+}
+
+// What is done to the note: a favorite or not, and its icon.
+fn dress(a: state.App) -> List[ui.Entry[Msg]] {
+    let open = a.open.is_some()
+    [
+        when(open, ui.Tick("Favorite", "D", a.open.map(|p| a.favorites.contains(p)) ?? false, Do("favorite"))),
+        when(open, ui.Submenu(ui.Menu("Icon", badge.icons().map(|i| ui.Tick(badge.titled(i.0), "", badge.field(a.text(), "icon") == i.0, Mark("icon", i.0)))))),
+        when(open, ui.Submenu(ui.Menu("Icon Color", badge.colors().map(|c| ui.Tick(badge.titled(c.0), "", badge.field(a.text(), "color") == c.0, Mark("color", c.0)))))),
+    ]
+}
+
+// The menu at the window's end, with what the note in it is asked for most.
+fn more(a: state.App) -> List[ui.Entry[Msg]] {
+    ways(a) + [ui.Line] + dress(a) + [
+        ui.Line,
+        item("Rename Note", "R", "rename"),
+        item("Move Note", "", "move"),
+        item("Copy Link to Note", "", "copy-link"),
+        item("Save a Copy…", "shift+S", "export"),
+        ui.Line,
+        item("Delete Note", "", "delete"),
+        ui.Line,
+        ui.Off(item(said(a), "", "ok")),
     ]
 }
 

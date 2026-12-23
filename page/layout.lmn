@@ -251,7 +251,10 @@ fn column(p: Paper, bs: List[blocks.Block], at: Pen, width: Float, gap: Float, d
     out
 }
 
-pub fn heading_size(n: Int) -> Float { [1.85, 1.5, 1.25, 1.1, 1.0, 0.92].get(n - 1) ?? 1.0 }
+pub fn heading_size(n: Int) -> Float { [1.85, 1.3, 1.15, 1.05, 1.0, 0.92].get(n - 1) ?? 1.0 }
+
+// What the front matter has but what the sidebar shows.
+pub fn own_front(all: List[(Str, Str)]) -> List[(Str, Str)] { all.filter(|f| f.0 != "icon" && f.0 != "color") }
 
 fn block(p: Paper, b: blocks.Block, at: Pen, width: Float, depth: Int) -> Flow {
     let size = at.size
@@ -272,7 +275,7 @@ fn block(p: Paper, b: blocks.Block, at: Pen, width: Float, depth: Int) -> Flow {
         blocks.Items(from, items) => list(p, from, items, at, width, depth),
         blocks.Table(g) => table(p, g, at, width),
         blocks.Rule => { nothing() with height: size, first: size / 2.0, marks: [marks.Patch(0.0, size / 2.0, width, 1.0, hair())] },
-        blocks.Front(fields) => properties(p, fields, at, width),
+        blocks.Front(fields) => if own_front(fields).is_empty() { nothing() } else { properties(p, own_front(fields), at, width) },
     }
 }
 
@@ -346,7 +349,7 @@ fn list(p: Paper, from: Option[Int], items: List[blocks.Item], at: Pen, width: F
     for (i, item) in items.with_index() {
         // a list with paragraphs in its items has more room between them
         let done = item.done == Some(true)
-        let own = if done { { at with ink: ui.Faint, struck: true } } else { at }
+        let own = if done { { at with ink: ui.Faint } } else { at }
         let body = column(p, item.blocks, own, width - pad, size * 0.4, depth + 1)
         let height = marks.larger(body.height, size * 1.55)
         let first = if body.first > 0.0 { body.first } else { size * 1.1 }
@@ -355,12 +358,12 @@ fn list(p: Paper, from: Option[Int], items: List[blocks.Item], at: Pen, width: F
         match (item.done, from) {
             (Some(on), _) => {
                 let side = size * 0.95
-                let (x, top) = (pad - side - size * 0.45, y - size * 0.83)
+                let (x, top) = (size * 0.03, y - size * 0.83)
                 if on {
-                    out.marks.push(marks.Patch(x, top, side, side, ui.Accent))
+                    out.marks.push(marks.Area(marks.rounded(x, top, side, side * 0.25), ui.Accent))
                     out.marks.push(marks.Line([(x + side * 0.22, top + side * 0.52), (x + side * 0.43, top + side * 0.73), (x + side * 0.78, top + side * 0.28)], size * 0.11, ui.Rgb(255, 255, 255)))
                 } else {
-                    out.marks.push(marks.Line([(x, top), (x + side, top), (x + side, top + side), (x, top + side), (x, top)], 1.2, ui.Faint))
+                    out.marks.push(marks.Line(marks.rounded(x + 0.6, top + 0.6, side - 1.2, side * 0.22), 1.2, ui.Faint))
                 }
                 out.hits.push(Hit { x: x - size * 0.2, y: top - size * 0.2, width: side + size * 0.4, height: side + size * 0.4, to: Toggle(item.line) })
             },
@@ -369,7 +372,7 @@ fn list(p: Paper, from: Option[Int], items: List[blocks.Item], at: Pen, width: F
                 out.marks.push(marks.Glyphs(pad - size * 0.45 - p.fonts.width(s, size, marks.typed()), y, s, size, marks.typed(), ui.Faint))
             },
             (None, None) => {
-                let (x, dot) = (pad - size * 0.75, y - size * 0.28)
+                let (x, dot) = (size * 0.5, y - size * 0.28)
                 match depth % 3 {
                     0 => out.marks.push(marks.Dot(x, dot, size * 0.15, ui.Faint)),
                     1 => out.marks.push(marks.Circle(x, dot, size * 0.15, 1.0, ui.Faint)),

@@ -288,6 +288,14 @@ fn web(mut self: Maker, held: Int, i: Int, z: Int, at: Pen) -> Option[Int] {
     Some(e)
 }
 
+// An empty line is room between two parts, not a line: so tall, until the
+// caret is there.
+fn gap(mut self: Maker, line: Int, tall: Float) {
+    let (a, z) = (self.at[line], self.at[line + 1])
+    if z > self.b.len() || (self.from == self.to && self.from >= a && self.from < z) { return }
+    self.plain(a, z, { pen() with size: tall })
+}
+
 // ---------- blocks ----------
 
 // Where each line starts, and one after the last.
@@ -303,7 +311,8 @@ fn step(self: Maker) -> Float { self.p.size * 1.7 }
 // What a list has before an item, as wide as its text starts further in.
 fn bullet(self: Maker, depth: Int) -> ui.Guise {
     let size = self.p.size
-    let (x, y) = (self.step() - size * 0.95, size * 0.68)
+    // under the middle of a box to tick
+    let (x, y) = (size * 0.5, size * 0.68)
     let shape = match depth % 3 {
         0 => ui.Disc(x, y, size * 0.17, ui.Faint),
         1 => ui.Ring(x, y, size * 0.16, 1.0, ui.Faint),
@@ -315,11 +324,11 @@ fn bullet(self: Maker, depth: Int) -> ui.Guise {
 fn tickbox(self: Maker, on: Bool) -> ui.Guise {
     let size = self.p.size
     let side = size * 0.95
-    let (x, y) = (self.step() - side - size * 0.5, size * 0.17)
+    let (x, y) = (size * 0.03, size * 0.17)
     let shapes = if on {
-        [ui.Box(x, y, side, side, ui.Accent), ui.Stroke([(x + side * 0.22, y + side * 0.52), (x + side * 0.43, y + side * 0.73), (x + side * 0.78, y + side * 0.28)], size * 0.11, ui.Rgb(255, 255, 255))]
+        [ui.Fill(marks.rounded(x, y, side, side * 0.25), ui.Accent), ui.Stroke([(x + side * 0.22, y + side * 0.52), (x + side * 0.43, y + side * 0.73), (x + side * 0.78, y + side * 0.28)], size * 0.11, ui.Rgb(255, 255, 255))]
     } else {
-        [ui.Stroke([(x, y), (x + side, y), (x + side, y + side), (x, y + side), (x, y)], 1.2, ui.Faint)]
+        [ui.Stroke(marks.rounded(x + 0.6, y + 0.6, side - 1.2, side * 0.22), 1.2, ui.Faint)]
     }
     ui.Instead(ui.picture(self.step(), size * 1.2, shapes), size * 0.24)
 }
@@ -372,6 +381,7 @@ fn items(mut self: Maker, lines: List[(Int, Int, Int)], inset: Float, under: Pen
             continue
         }
         let Some(it) = self.item(a, z) else {
+            if own == "" && edge.is_none() { self.gap(line, 0.5) }
             if own == "" { if edge.is_some() { self.out.blocks.push(set(inset, 0.0)) } } else {
                 let mut i = a
                 while i < z && self.b[i] == 32 { i = i + 1 }
@@ -394,7 +404,7 @@ fn items(mut self: Maker, lines: List[(Int, Int, Int)], inset: Float, under: Pen
             Some(on) => {
                 self.lead(it.at, layout.Toggle(line))
                 self.put(it.at, it.end, { pen() with leads: true }, self.tickbox(on))
-                if on { at = { under with ink: ui.Faint, struck: true } }
+                if on { at = { under with ink: ui.Faint } }
             },
             None => if it.number {
                 hang = self.p.fonts.width(self.s.slice(it.at, it.end), self.p.size, marks.typed())
@@ -455,12 +465,22 @@ pub fn form(p: layout.Paper, doc: blocks.Doc, s: Str, from: Int, to: Int, width:
     let b = s.bytes()
     let at = starts(b)
     let mut m = Maker { p, width, s, b, at, from, to, out: Form { looks: [], blocks: [], targets: [] } }
-    for c in doc.chunks {
+    for (nth, c) in doc.chunks.with_index() {
         // without the empty lines after it
         let mut end = c.end
         while end > c.line + 1 && s.slice(at[end - 1], at[end] - 1).trim() == "" { end = end - 1 }
         let (a, z) = (at[c.line], at[end] - 1)
         let lines = (c.line..<end).map(|i| (i, at[i], at[i + 1] - 1))
+        // the first empty line after it
+        let next = doc.chunks.get(nth + 1)
+        let apart = end < at.len() - 1 && s.slice(at[end], at[end + 1] - 1).trim() == ""
+        if apart && let Some(n) = next {
+            m.gap(end, match (c.block, n.block) {
+                (blocks.Heading(_, _), _) => 0.3,
+                (blocks.Front(all), _) if layout.own_front(all).is_empty() => 0.1,
+                _ => 0.5,
+            })
+        }
         match c.block {
             blocks.Heading(n, _) => {
                 let own = { pen() with size: layout.heading_size(n), bold: true, ink: if n == 6 { ui.Faint } else { ui.Plain } }
@@ -473,7 +493,7 @@ pub fn form(p: layout.Paper, doc: blocks.Doc, s: Str, from: Int, to: Int, width:
                 m.within(i, z, own)
                 // a line of `=` under it
                 for (_, a, z) in lines.skip(1) { m.sign(a, z, true, pen()) }
-                m.out.blocks.push({ ui.block(a, z) with before: if a == 0 { 0.0 } else { p.size * (if n < 3 { 0.8 } else { 0.5 }) }, after: p.size * 0.2 })
+                m.out.blocks.push({ ui.block(a, z) with before: if nth == 0 { 0.0 } else { p.size * (if n < 3 { 1.0 } else { 0.7 }) }, after: if apart { 0.0 } else { p.size * 0.35 } })
             },
             blocks.Para(_) => {
                 for (_, a, z) in lines { m.within(a, z, pen()) }
@@ -495,8 +515,7 @@ pub fn form(p: layout.Paper, doc: blocks.Doc, s: Str, from: Int, to: Int, width:
             blocks.Formula(_) => m.drawn(a, z, c.block, ui.Pink),
             blocks.Table(_) => m.drawn(a, z, c.block, ui.Plain),
             blocks.Front(all) => {
-                // the sidebar shows these
-                let rest = all.filter(|f| f.0 != "icon" && f.0 != "color")
+                let rest = layout.own_front(all)
                 if rest.is_empty() { m.sign(a, z, m.is_near(a, z), pen()) } else { m.drawn(a, z, blocks.Front(rest), ui.Plain) }
             },
             blocks.Rule => m.drawn(a, z, c.block, ui.Faint),
