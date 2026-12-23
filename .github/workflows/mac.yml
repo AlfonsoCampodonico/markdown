@@ -67,6 +67,7 @@ jobs:
         if: always()
         run: |
           cd _build/pictures && mkdir -p small
+          cp ../Markdown.iconset/icon_512x512.png icon.png || true
           for p in *.png; do
             sips -Z 1100 -s format jpeg -s formatOptions 60 "$p" --out "small/$p.jpg" > /dev/null
             echo "picture $p $(base64 -i "small/$p.jpg" | tr -d '\n' | fold -w 4000 | tr '\n' ' ')"
