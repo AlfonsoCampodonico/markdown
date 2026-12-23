@@ -65,7 +65,7 @@ pub fn shape(m: Mark) -> ui.Shape {
     match m {
         // the toolkit places text by the middle of its line
         Glyphs(x, y, s, size, look, ink) => {
-            let middle = y - size * 0.3555
+            let middle = y - size * (if look.code { 0.38 } else { 0.3555 })
             if look.code { ui.Coded(x, middle, s, size, look.bold, look.italic, ui.Beside, ink) } else { ui.Lettered(x, middle, s, size, look.bold, look.italic, ui.Beside, ink) }
         },
         Line(points, w, ink) => ui.Stroke(points, w, ink),

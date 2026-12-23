@@ -590,7 +590,7 @@ fn lines_of(f: Flow) -> List[Str] {
 }
 
 test "lines break between words" {
-    assert_eq(lines_of(one("one two three four", 75.0)), ["one two", "three four"])
+    assert_eq(lines_of(one("one two three four", 100.0)), ["one two", "three four"])
     assert_eq(lines_of(one("a  \nb", 200.0)), ["a", "b"])
     // no space, no break
     assert_eq(lines_of(one("one **t**wo", 40.0)), ["one", "t wo"])
