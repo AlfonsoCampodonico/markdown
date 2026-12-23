@@ -56,6 +56,7 @@ The window shows an assistant's changes within a second or two.
 | `md/` | parses Markdown and LaTeX |
 | `page/` | lays a note out, with the widths of the Mac's letters |
 | `app/` | the notes on disk, the window, and the MCP server |
+| `bench.lmn` | times opening, typing and searching |
 | `mac/` | the app bundle, its launcher, and what checks them |
 
 A Limen program holds only what it is granted: the window gets your notes' folder, its window, file dialogs and the clipboard, and the MCP server gets the folder alone. Neither can use the network.
