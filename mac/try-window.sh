@@ -84,7 +84,7 @@ P
   sleep 6
   screencapture -x "$pics/app-other.png" || true
   pgrep -fl limark-notes
-  "$PWD/dist/Limark.app/Contents/MacOS/Limark" --folder
+  "$PWD/dist/Limark.app/Contents/MacOS/Limark" --folders
   # it closes its window first, and says that it did not quit at once
   osascript -e 'tell application "Limark" to quit' || true
   sleep 2

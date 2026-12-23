@@ -7,7 +7,7 @@ A native Markdown editor for macOS, written in [Limen](https://github.com/Alfons
 It opens a folder of plain `.md` files. The text is on the left and its page is on the right, drawn as you type.
 
 - **Folders and notes** in the sidebar, with search over every note. A new note or folder is named right there, and deleting one can be undone.
-- **Any folder**: open another with ⌘O, or go back to one in **File > Open Recent**. Each comes back as you left it, with the note you had open and your recent notes on top.
+- **Any folder, or several**: open another with ⌘O, have one beside it with **File > Add Folder**, or go back to one in **File > Open Recent**. Search and links go across all that are open. Each comes back as you left it, with the note you had open and your recent notes on top.
 - **Links between notes**: `[[Note]]`, `[[Note#Heading]]` and `[[Note|shown text]]`. Each page ends with the notes that link to it, and renaming a note changes the links to it.
 - **Markdown**: CommonMark's headings, lists, quotes, code, links and emphasis, with tables, to-do boxes you can click, callouts (`> [!tip]`), `==highlights==`, `~~strikethrough~~` and `#tags`.
 - **LaTeX** between `$` or `$$`: fractions, roots, scripts, sums and integrals, matrices, cases, aligned lines, accents and Greek. A command it does not know shows as it is written.
@@ -38,9 +38,11 @@ sh mac/build.sh path/to/limen     # makes dist/Limark.app
 
 ## For assistants (MCP)
 
-Limark is also a [Model Context Protocol](https://modelcontextprotocol.io) server for the folder it opens. Assistants can read, search, create, edit and move notes. They can't delete them.
+Limark is also a [Model Context Protocol](https://modelcontextprotocol.io) server for the folders you share. Assistants can read, search, create, edit and move notes. They can't delete them.
 
-**File > Connect an Assistant** sets it up. For Claude Desktop it shows what it will add to its settings, keeps the servers that are there, and adds it when you say so. For Claude Code and other apps it gives you what to paste:
+**File > Assistants** has a tick for each open folder: an assistant reaches only those you share, also when others are open. If you had version 0.2.0, the folder you had open stays shared. An assistant notices a change once it is opened again.
+
+The same menu connects one. For Claude Desktop it shows what it will add to its settings, keeps the servers that are there, and adds it when you say so. For Claude Code and other apps it gives you what to paste:
 
 ```sh
 claude mcp add -s user limark -- /Applications/Limark.app/Contents/MacOS/Limark mcp
@@ -68,7 +70,7 @@ The window shows an assistant's changes within a second or two.
 | `bench.lmn` | times opening, typing and searching |
 | `mac/` | the app bundle, its launcher, and what checks them |
 
-A Limen program holds only what it is granted: the window gets your notes' folder, its window, file dialogs and the clipboard, and the MCP server gets the folder alone. Neither can use the network. To open another folder, a small helper outside the sandbox (`mac/launch.m`) shows the panel and starts the app again with what you chose.
+A Limen program holds only what it is granted: the window gets the folders you opened, its window, file dialogs and the clipboard, and the MCP server gets the shared folders alone. Neither can use the network. To open another folder, a small helper outside the sandbox (`mac/launch.m`) shows the panel and starts the app again with what you chose.
 
 ```sh
 sh mac/test.sh path/to/limen      # the tests

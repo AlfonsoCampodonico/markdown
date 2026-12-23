@@ -18,6 +18,9 @@ pub enum Msg {
     // a note, and a folder elsewhere
     Visit(Str),
     Go(Str),
+    // one of the open folders, by its whole path
+    Close(Str),
+    Share(Str),
     Pick(Int),
     Search(Str),
     Wrote(Str, Int, Int),
@@ -25,7 +28,8 @@ pub enum Msg {
     // the name written in the sidebar, or None
     Named(Option[Str]),
     // from the disk and the tasks
-    News(disk.News),
+    // of one of the open folders, by its name, or of the only one
+    News(Str, disk.News),
     Imported(Str, Str),
     Told(Str),
 }
@@ -153,31 +157,39 @@ fn shown_home(p: Str) -> Str {
 
 fn menus(a: state.App) -> List[ui.Menu[Msg]] {
     let open = a.open.is_some()
+    let known = !a.homes.is_empty()
+    let shared = a.homes.any(|h| h.shared)
+    let inside = a.folder != "" && !a.vault.is_root(a.folder)
+    let several = a.homes.len() > 1
     let format = |name: Str, keys: Str, id: Str| when(open && a.mode != state.Reading, item(name, keys, id))
     [
         ui.Menu("File", [
             item("New Note", "N", "new"),
             item("New Folder", "shift+N", "new-folder"),
             ui.Line,
-            when(a.home != "", item("Open…", "O", "choose")),
-            when(!a.homes.is_empty() || a.recent.len() > 1, ui.Submenu(ui.Menu("Open Recent", a.recent.filter(|p| a.open != Some(p)).map(|p| ui.Item(vault.title(p), "", Visit(p))) + [ui.Line] + a.homes.map(|p| ui.Item(shown_home(p), "", Go(p)))))),
+            when(known, item("Open…", "O", "choose")),
+            when(known, item("Add Folder…", "alt+O", "add")),
+            when(!a.others.is_empty() || a.recent.len() > 1, ui.Submenu(ui.Menu("Open Recent", a.recent.filter(|p| a.open != Some(p)).map(|p| ui.Item(vault.title(p), "", Visit(p))) + [ui.Line] + a.others.map(|p| ui.Item(shown_home(p), "", Go(p)))))),
             item("Import File…", "shift+O", "import"),
             ui.Line,
+        ] + (if several { a.homes.map(|h| ui.Item("Close “{h.name}”", "", Close(h.path))) + [ui.Line] } else { [] }) + [
             when(open, item("Save a Copy…", "shift+S", "export")),
             when(open, item("Copy Link to Note", "", "copy-link")),
             ui.Line,
-            when(a.home != "", ui.Submenu(ui.Menu("Connect an Assistant", [
-                item("Claude Desktop…", "", "connect-desktop"),
-                item("Claude Code…", "", "connect-code"),
-                item("Another App…", "", "connect-other"),
+            // which folders they reach, then how each is set up
+            when(known, ui.Submenu(ui.Menu("Assistants", a.homes.map(|h| ui.Tick("Share “{h.name}”", "", h.shared, Share(h.path))) + [
+                ui.Line,
+                when(shared, item("Connect Claude Desktop…", "", "connect-desktop")),
+                when(shared, item("Connect Claude Code…", "", "connect-code")),
+                when(shared, item("Connect Another App…", "", "connect-other")),
             ]))),
             ui.Line,
             when(open, item("Rename Note", "R", "rename")),
             when(open, item("Move Note", "", "move")),
             when(open, item("Delete Note", "", "delete")),
             ui.Line,
-            when(a.folder != "", item("Rename Folder", "", "rename-folder")),
-            when(a.folder != "", item("Delete Folder", "", "delete-folder")),
+            when(inside, item("Rename Folder", "", "rename-folder")),
+            when(inside, item("Delete Folder", "", "delete-folder")),
         ]),
         ui.Menu("Format", [
             format("Bold", "B", "bold"),
@@ -226,7 +238,7 @@ fn tools(a: state.App) -> List[ui.Tool[Msg]] {
         tool(!a.forward.is_empty(), ui.Forward, "Forward", "forward"),
         ui.Space,
         tool(true, ui.Compose, "New Note", "new"),
-        tool(a.home != "", ui.Folder, "Open a Folder", "choose"),
+        tool(!a.homes.is_empty(), ui.Folder, "Add a Folder", "add"),
         ui.Space,
         ui.Mode(ui.AlignLeft, "Text", a.mode == state.Writing, Do("writing")),
         ui.Mode(ui.Columns, "Text and Page", a.mode == state.Both, Do("both")),
@@ -291,7 +303,7 @@ pub fn view(a: state.App) -> ui.Node[Msg] {
         _ => side,
     }
     let title = a.open.map(|p| vault.title(p)) ?? "Limark"
-    let under = [desk.name(a.home), a.open.map(|p| vault.folder(p)) ?? ""].filter(|s| s != "").join(" / ")
+    let under = [if a.vault.roots.is_empty() { a.homes.first()?.name ?? "" } else { "" }, a.open.map(|p| vault.folder(p)) ?? ""].filter(|s| s != "").join(" / ")
     ui.Titled(title, under, ui.Menus(menus(a), ui.Toolbar(tools(a), ui.Marks(marks(a), named))))
 }
 
@@ -306,6 +318,14 @@ pub fn step(mut a: state.App, m: Msg) {
         },
         Visit(p) => if a.vault.find(p).is_some() { a.visit(p) },
         Go(p) => a.tasks.push(state.Tell(desk.Go(p))),
+        Close(p) => a.tasks.push(state.Tell(desk.Close(p))),
+        Share(p) => {
+            a.homes = a.homes.map(|h| if h.path == p { { h with shared: !h.shared } } else { h })
+            for h in a.homes {
+                if h.path == p { a.tasks.push(state.Tell(desk.Share(p, h.shared))) }
+            }
+            a.told = "An assistant that is connected notices this once it is opened again."
+        },
         Pick(i) => if let Some(r) = rows(a).get(i) {
             match r.kind {
                 Lately => { a.lately = !a.lately },
@@ -324,11 +344,11 @@ pub fn step(mut a: state.App, m: Msg) {
         Wrote(s, from, to) => a.write(edit.typed(a.draft(), edit.Draft { text: s, from, to })),
         Hear(what) => hear(mut a, what),
         Named(name) => a.named(name),
-        News(disk.Changed(all, folders)) => a.hear(all, folders),
-        News(disk.Trouble(why)) => { a.told = why },
-        News(disk.Saved) => if a.told.starts_with("Not saved") { a.told = "" },
+        News(root, disk.Changed(all, folders)) => a.hear(root, all, folders),
+        News(root, disk.Trouble(why)) => { (a.told, a.failing) = (why, root) },
+        News(root, disk.Saved) => if a.failing == root && a.told.starts_with("Not saved") { a.told = "" },
         Imported(name, s) => {
-            let _ = a.make(a.vault.free(a.folder, vault.title(name)), s)
+            let _ = a.make(a.vault.free(a.place(), vault.title(name)), s)
         },
         Told(s) => { a.told = s },
     }
@@ -361,6 +381,7 @@ fn command(mut a: state.App, id: Str) {
         "new" => a.begin_note(),
         "new-folder" => a.begin_folder(),
         "choose" => a.tasks.push(state.Tell(desk.Choose)),
+        "add" => a.tasks.push(state.Tell(desk.Add)),
         "restore" => a.restore(),
         "connect-desktop" => a.tasks.push(state.Tell(desk.Connect("desktop"))),
         "connect-code" => a.tasks.push(state.Tell(desk.Connect("code"))),
@@ -368,12 +389,12 @@ fn command(mut a: state.App, id: Str) {
         "import" => a.tasks.push(state.Import),
         "export" => if let Some(p) = a.open { a.tasks.push(state.Export("{vault.title(p)}.md", a.text())) },
         "copy-link" => if let Some(p) = a.open {
-            let by = vault.names(a.vault.notes.map(|n| n.path))
+            let by = a.vault.names()
             a.tasks.push(state.Copy("[[{vault.shortest(by, "", p)}]]"))
         },
         "rename" => if let Some(p) = a.open { name_it(mut a, p, vault.title(p)) },
         "move" => if let Some(p) = a.open { name_it(mut a, p, vault.within(vault.folder(p), vault.title(p))) },
-        "rename-folder" => if a.folder != "" { name_it(mut a, a.folder, desk.name(a.folder)) },
+        "rename-folder" => if a.folder != "" && !a.vault.is_root(a.folder) { name_it(mut a, a.folder, desk.name(a.folder)) },
         "delete" => if let Some(p) = a.open { a.discard(p) },
         "delete-folder" => if a.folder != "" { a.discard(a.folder) },
         "writing" => view_as(mut a, state.Writing),
@@ -454,7 +475,7 @@ fn hear(mut a: state.App, what: ui.Input) {
 
 fn opened() -> ui.Trial[state.App, Msg] {
     let n = |p: Str, t: Str| vault.Note { path: p, text: t }
-    let v = vault.Vault { notes: [n("a.md", "to [[b]] #home\n\n- [ ] do"), n("work/b.md", "# B\ntea")], folders: ["work"] }
+    let v = vault.Vault { notes: [n("a.md", "to [[b]] #home\n\n- [ ] do"), n("work/b.md", "# B\ntea")], folders: ["work"], roots: [] }
     let mut t = ui.start(state.launch(v, fonts.load()), view, step)
     assert(t.hear("The page", ui.Sized(500.0, 400.0)))
     t
@@ -560,8 +581,8 @@ test "recent notes and folders" {
     let mut t = opened()
     assert(!t.choose("Recent"))
     // it is not opened by a program that could
-    assert(!t.click("Open a Folder"))
-    t.state.begin(desk.Start { folder: "/me/notes", folders: ["/me/old"], seen: None })
+    assert(!t.click("Add a Folder"))
+    t.state.begin(desk.Start { homes: [desk.Home { name: "notes", path: "/me/notes", shared: false }], folders: ["/me/old"], seen: None })
     press(mut t, layout.Note("b", ""))
     assert_eq(t.state.recent, ["work/b.md", "a.md"])
     // the first two lines are over the tree
@@ -573,12 +594,15 @@ test "recent notes and folders" {
     assert(t.choose("Recent"))
     assert_eq(places(t.state).len(), n - 2)
     assert(t.menu("old — me"))
-    assert(t.click("Open a Folder"))
-    assert(t.menu("Claude Desktop…"))
+    assert(t.click("Add a Folder"))
+    // nothing to connect to until a folder is shared
+    assert(!t.menu("Connect Claude Desktop…"))
+    assert(t.menu("Share “notes”"))
+    assert(t.menu("Connect Claude Desktop…"))
     assert_eq(t.state.tasks.map(|k| match k {
         state.Tell(s) => desk.line(s),
         _ => "",
-    }).get(2), Some("connect desktop"))
+    }), [`go "/me/old"`, "add", `share "/me/notes"`, "connect desktop"])
 }
 
 test "the bar beside a selection" {

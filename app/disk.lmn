@@ -18,6 +18,20 @@ pub enum Order {
     Restore(Str),
 }
 
+// Which of several open folders an order is for, and the order there.
+pub fn sorted(o: Order) -> (Str, Order) {
+    match o {
+        Write(p, text, wrote, heard) => {
+            let (root, p) = vault.split(p)
+            (root, Write(p, text, wrote, heard))
+        },
+        Move(from, to) => (vault.split(from).0, Move(vault.split(from).1, vault.split(to).1)),
+        MakeDir(p) => (vault.split(p).0, MakeDir(vault.split(p).1)),
+        Discard(p) => (vault.split(p).0, Discard(vault.split(p).1)),
+        Restore(p) => (vault.split(p).0, Restore(vault.split(p).1)),
+    }
+}
+
 pub struct Change {
     pub path: Str,
     // None when it is gone
@@ -221,27 +235,40 @@ pub fn look(mut self: Keeper, fs: Fs) -> Result[Option[News], IoError] {
     Ok(if out.is_empty() && same { None } else { Some(Changed(out, folders)) })
 }
 
+// One of the open folders, or the only one, whose name is "".
+pub struct Place {
+    pub name: Str,
+    pub fs: Fs,
+    pub keeper: Keeper,
+}
+
 // Works until `orders` closes; what comes then is written before it ends.
-pub fn keep(fs: Fs, clock: Clock, first: Keeper, orders: Chan[Order], tell: fn(News) -> ()) -> Result[(), IoError] {
-    let mut k = first
+// `tell` gets which folder the news is of.
+pub fn keep(clock: Clock, first: List[Place], orders: Chan[Order], tell: fn(Str, News) -> ()) -> Result[(), IoError] {
+    let mut all = first
     let mut open = true
     let mut next = clock.now_ms() + 1s
     while open {
         // several letters at once, half a second after the first of them
-        let wait = if k.is_idle() { next - clock.now_ms() } else { (next - clock.now_ms()).min(500ms) }
+        let idle = all.all(|p| p.keeper.is_idle())
+        let wait = if idle { next - clock.now_ms() } else { (next - clock.now_ms()).min(500ms) }
         let end = clock.now_ms() + wait.max(0ms)
         let mut more = true
         while more {
             select {
                 o = orders.recv() => match o {
                     Some(o) => {
-                        if let Err(e) = k.take(fs, o) {
-                            tell(Trouble("{e}"))
-                            // the window took it for done
-                            k.forget()
+                        let (name, o) = if all.len() == 1 { (all[0].name, o) } else { sorted(o) }
+                        for i in 0..<all.len() {
+                            if all[i].name != name { continue }
+                            if let Err(e) = all[i].keeper.take(all[i].fs, o) {
+                                tell(name, Trouble("{e}"))
+                                // the window took it for done
+                                all[i].keeper.forget()
+                            }
                         }
                         // what was idle has something to write now
-                        if !k.is_idle() && end - clock.now_ms() > 500ms { more = false }
+                        if all.any(|p| !p.keeper.is_idle()) && end - clock.now_ms() > 500ms { more = false }
                     },
                     None => {
                         open = false
@@ -253,25 +280,33 @@ pub fn keep(fs: Fs, clock: Clock, first: Keeper, orders: Chan[Order], tell: fn(N
         }
         if !open { break }
         if clock.now_ms() < end { continue }
-        if !k.is_idle() {
-            match k.flush(fs) {
+        for i in 0..<all.len() {
+            if all[i].keeper.is_idle() { continue }
+            match all[i].keeper.flush(all[i].fs) {
                 Ok(_) => {
-                    k.said = ""
-                    tell(Saved)
+                    all[i].keeper.said = ""
+                    tell(all[i].name, Saved)
                 },
                 Err(e) => {
                     let why = "Not saved: {e}"
-                    if k.said != why { tell(Trouble(why)) }
-                    k.said = why
+                    if all[i].keeper.said != why { tell(all[i].name, Trouble(why)) }
+                    all[i].keeper.said = why
                 },
             }
         }
         if clock.now_ms() >= next {
             next = clock.now_ms() + 1s
-            if let Ok(Some(n)) = k.look(fs) { tell(n) }
+            for i in 0..<all.len() {
+                if let Ok(Some(n)) = all[i].keeper.look(all[i].fs) { tell(all[i].name, n) }
+            }
         }
     }
-    k.flush(fs)
+    // each is written, though another can't be
+    let mut done: Result[(), IoError] = Ok(())
+    for i in 0..<all.len() {
+        if let Err(e) = all[i].keeper.flush(all[i].fs) { done = Err(e) }
+    }
+    done
 }
 
 // Has the next look tell everything again, after an order that failed.
@@ -357,7 +392,7 @@ test "a full disk says so once, and the text is written later" (fs: virtual Fs, 
     let news: Chan[News] = channel(100)
     let _ = group g {
         g.go(|| {
-            let _ = keep(fs, clock, k, orders, |n| news.send(n))
+            let _ = keep(clock, [Place { name: "", fs, keeper: k }], orders, |_, n| news.send(n))
         })
         g.go(|| {
             faults.disk_space(1)
@@ -378,4 +413,35 @@ test "a full disk says so once, and the text is written later" (fs: virtual Fs, 
         if let Trouble(_) = n { troubles = troubles + 1 }
     }
     assert_eq((troubles, fs.read("a.md")), (1, Ok("end")))
+}
+
+test "several folders are kept at once" (fs: virtual Fs, clock: virtual Clock) {
+    for d in ["one", "two"] { fs.make_dir(d) ?? panic("no") }
+    let at = |name: Str, dir: Str| {
+        let f = fs.under(dir)
+        Place { name, fs: f, keeper: keeper(f, vault.load(f) ?? panic("no notes")) }
+    }
+    let all = [at("A", "one"), at("B", "two")]
+    let orders: Chan[Order] = channel(4)
+    let news: Chan[(Str, News)] = channel(100)
+    let _ = group g {
+        g.go(|| {
+            let _ = keep(clock, all, orders, |n, w| news.send((n, w)))
+        })
+        g.go(|| {
+            orders.send(Write("A/a.md", "one", 1, 0))
+            orders.send(Write("B/b.md", "two", 1, 0))
+            clock.sleep(3s)
+            assert_eq((fs.read("one/a.md"), fs.read("two/b.md")), (Ok("one"), Ok("two")))
+            fs.write("two/c.md", "") ?? panic("no")
+            clock.sleep(3s)
+            orders.close()
+        })
+    }
+    news.close()
+    let mut changed: List[Str] = []
+    while let Some((n, w)) = news.recv() {
+        if let Changed(all, _) = w { changed.push("{n}: {all.map(|c| c.path).join(" ")}") }
+    }
+    assert_eq(changed, ["B: c.md"])
 }
