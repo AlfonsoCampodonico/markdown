@@ -4,6 +4,7 @@ use app/badge
 use app/desk
 use app/disk
 use app/edit
+use app/offer
 use app/state
 use app/vault
 use md/blocks
@@ -29,6 +30,9 @@ pub enum Msg {
     Led(Int),
     // an icon or a colour for the note in the sidebar
     Mark(Str, Str),
+    // one of what is offered at the caret, or none of it
+    Take(Int),
+    Leave,
     Hear(ui.Input),
     // the name written in the sidebar, or None
     Named(Option[Str]),
@@ -372,7 +376,7 @@ pub fn view(a: state.App) -> ui.Node[Msg] {
     }
     let title = a.open.map(|p| vault.title(p)) ?? "Limark"
     let under = [if a.vault.roots.is_empty() { a.homes.first()?.name ?? "" } else { "" }, (a.open.map(|p| vault.folder(p)) ?? "").replace("/", " / ")].filter(|s| s != "").join(" / ")
-    ui.Titled(title, under, ui.Menus(menus(a), ui.Toolbar(tools(a), ui.Marks(marks(a), named))))
+    ui.Titled(title, under, ui.Menus(menus(a), ui.Toolbar(tools(a), ui.Marks(marks(a), ui.Offers(a.offers().map(|o| ui.Counted(o.icon, o.name, o.hint)), |i| Take(i), Leave, named)))))
 }
 
 // ---------- what each message does ----------
@@ -383,6 +387,10 @@ pub fn step(mut a: state.App, m: Msg) {
 }
 
 fn act(mut a: state.App, m: Msg) {
+    match m {
+        Wrote(_, _, _) | Take(_) | Leave | News(_, _) | Told(_) => {},
+        _ => { a.typing = false },
+    }
     match m {
         Do(id) => {
             a.told = ""
@@ -420,9 +428,13 @@ fn act(mut a: state.App, m: Msg) {
         Search(s) => a.look_for(s),
         Wrote(s, from, to) => {
             let d = edit.Draft { text: s, from, to }
+            a.typing = s != a.text()
+            if a.quiet >= 0 && offer.ask(s, to).map(|q| q.at) != Some(a.quiet) { a.quiet = -1 }
             a.write(if a.mode == state.Paged { edit.typed_on_page(a.draft(), d) } else { edit.typed(a.draft(), d) })
         },
         Led(at) => if let Some((_, to)) = a.form.targets.find(|t| t.0 == at) { go_to(mut a, to, 0) },
+        Take(i) => if let Some(q) = a.asked() && let Some(o) = a.offers().get(i) { take(mut a, q, o.what) },
+        Leave => if let Some(q) = a.asked() { a.quiet = q.at },
         Hear(what) => hear(mut a, what),
         Named(name) => a.named(name),
         News(root, disk.Changed(all, folders)) => a.hear(root, all, folders),
@@ -432,6 +444,29 @@ fn act(mut a: state.App, m: Msg) {
             let _ = a.make(a.vault.free(a.place(), vault.title(name)), s)
         },
         Told(s) => { a.told = s },
+    }
+}
+
+fn take(mut a: state.App, q: offer.Ask, what: offer.Choice) {
+    match what {
+        offer.Command(id) => {
+            let before = offer.apart(a.text(), q)
+            a.answer(q, before, before.len())
+            command(mut a, id)
+            a.typing = false
+        },
+        // a link's sign asks on
+        offer.Text(s, caret) => {
+            let before = if s == "[[" { "" } else { offer.apart(a.text(), q) }
+            a.answer(q, before + s, before.len() + caret)
+        },
+        offer.Note(p) => {
+            let made = "[[{vault.shortest(a.vault.names(), a.open ?? "", p)}"
+            // the end may be there already
+            let shut = a.text().slice(a.to, a.to + 2) == "]]"
+            a.answer(q, if shut { made } else { made + "]]" }, made.len() + 2)
+            a.typing = false
+        },
     }
 }
 
@@ -737,4 +772,26 @@ test "favorites and icons" {
     assert(t.choose("b"))
     assert(t.menu("z"))
     assert_eq(t.state.open, Some("z.md"))
+}
+
+test "what is offered at the caret" {
+    let v = vault.Vault { notes: [vault.Note { path: "a.md", text: "" }, vault.Note { path: "b tea.md", text: "" }], folders: [], roots: [] }
+    let mut t = ui.start(state.launch(v, fonts.load()), view, step)
+    let text = "The note’s text"
+    assert(t.write(text, "x\n/to", 5, 5))
+    assert(t.take(Some("To-do")))
+    assert_eq((t.state.text(), t.state.from), ("x\n- [ ] ", 8))
+    // sent away until another sign
+    assert(t.write(text, "x /", 3, 3))
+    assert(t.take(None))
+    assert(t.write(text, "x /l", 4, 4))
+    assert(!t.take(Some("List")))
+    assert(t.write(text, "x /l\n/", 6, 6))
+    assert(t.take(Some("Link to a note")))
+    assert_eq(t.state.text(), "x /l\n[[")
+    assert(t.take(Some("b tea")))
+    assert_eq((t.state.text(), t.state.from), ("x /l\n[[b tea]]", 14))
+    // not where the caret only goes
+    assert(t.write(text, "x /l\n[[b tea]]", 9, 9))
+    assert(!t.take(Some("b tea")))
 }

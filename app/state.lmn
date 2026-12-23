@@ -6,6 +6,7 @@ use app/badge
 use app/desk
 use app/disk
 use app/edit
+use app/offer
 use app/vault
 use md/blocks
 use page/fonts
@@ -76,6 +77,10 @@ pub struct App {
     // the note or folder whose name is being written in the sidebar, and the
     // name it begins with
     pub naming: Option[(Str, Str)],
+    // whether the text was just typed in, so that something may be offered at
+    // the caret, and where the sign is whose list was sent away
+    pub typing: Bool,
+    pub quiet: Int,
     pub gone: Option[Gone],
     pub told: Str,
     // the folders that are open, none when nobody said them, and the whole
@@ -120,6 +125,8 @@ pub fn launch(v: vault.Vault, f: fonts.Fonts) -> App {
         linked: [],
         lately: false,
         naming: None,
+        typing: false,
+        quiet: -1,
         gone: None,
         told: "",
         homes: [],
@@ -397,6 +404,27 @@ pub fn write(mut self: App, d: edit.Draft) {
         self.set()
     }
     if !same || moved { self.follow() }
+}
+
+// What the text before the caret asks for, unless its list was sent away.
+pub fn asked(self: App) -> Option[offer.Ask] {
+    if !self.typing || self.from != self.to || self.mode == Reading || self.open.is_none() { return None }
+    let q = offer.ask(self.text(), self.to)?
+    if q.at == self.quiet { None } else { Some(q) }
+}
+
+pub fn offers(self: App) -> List[offer.Offer] {
+    match self.asked() {
+        Some(q) => offer.offers(q, self.vault, self.recent, self.open),
+        None => [],
+    }
+}
+
+// Has `made` where the sign and the words after it are, up to the caret.
+pub fn answer(mut self: App, q: offer.Ask, made: Str, caret: Int) {
+    let s = self.text()
+    let at = q.at + caret
+    self.write(edit.Draft { text: s.slice(0, q.at) + made + s.slice(self.to, s.len()), from: at, to: at })
 }
 
 pub fn toggle(mut self: App, line: Int) {
