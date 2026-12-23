@@ -399,7 +399,7 @@ pub fn move(mut self: App, from: Str, to: Str) -> Bool {
     self.forward = self.forward.map(moved)
     self.recent = self.recent.map(moved)
     self.folder = moved(self.folder)
-    if let Some(p) = self.open {
+    if let Some(p) = self.open && moved(p) != p {
         self.open = Some(moved(p))
         self.folder = vault.folder(moved(p))
         self.reveal(self.folder)

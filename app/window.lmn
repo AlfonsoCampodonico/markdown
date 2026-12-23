@@ -252,7 +252,7 @@ pub fn view(a: state.App) -> ui.Node[Msg] {
         _ => page,
     }
     let undo = if a.gone.is_some() { [ui.Button("Undo", Do("restore"))] } else { [] }
-    let main = if a.told == "" { body } else { ui.Column([body, ui.Row([ui.Grow(ui.Label(a.told))] + undo + [ui.IconButton(ui.Cross, "Dismiss", Do("ok"))])]) }
+    let main = if a.told == "" { body } else { ui.Column([ui.Grow(body), ui.Row([ui.Grow(ui.Label(a.told))] + undo + [ui.IconButton(ui.Cross, "Dismiss", Do("ok"))])]) }
     let all = rows(a)
     let side = ui.Sidebar(places(a), index_of(all, a.open), |i| Pick(i), ui.Searched(a.search, "Search", |s| Search(s), main))
     let named = match a.naming {
@@ -501,6 +501,11 @@ test "names in the sidebar" {
     assert(t.name(None))
     assert_eq(t.state.vault.folders, ["New Folder", "work"])
     assert(!t.name(None))
+    // a new note goes in the folder that was just made and named
+    assert(t.menu("Rename Folder"))
+    assert(t.name(Some("ideas")))
+    assert(t.click("New Note"))
+    assert_eq(t.state.open, Some("ideas/Untitled.md"))
 }
 
 test "deleting, and undoing it" {
