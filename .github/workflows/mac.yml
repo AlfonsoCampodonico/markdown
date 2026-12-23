@@ -22,8 +22,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: AlfonsoCampodonico/limen-lang
-          # until it is on main
-          ref: claude/project-thread-4ryp1n
           path: _build/limen-lang
       - name: Which Limen
         id: limen
