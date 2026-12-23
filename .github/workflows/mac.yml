@@ -1,4 +1,5 @@
-# Tests, the app, and pictures of it at work, on a Mac.
+# Tests, the app, and pictures of it at work, on a Mac. On main, a version
+# (limen.toml) that has no release yet gets one, with what was just built.
 name: mac
 on:
   push:
@@ -78,3 +79,30 @@ jobs:
         with:
           name: Markdown.app
           path: dist/Markdown.zip
+  release:
+    needs: mac
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Is this version out
+        id: version
+        run: |
+          v=$(sed -n 's/^version *= *"\(.*\)"/\1/p' limen.toml)
+          echo "v=$v" >> "$GITHUB_OUTPUT"
+          if gh release view "v$v" > /dev/null 2>&1; then echo "out=yes" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/download-artifact@v4
+        if: steps.version.outputs.out != 'yes'
+        with:
+          name: Markdown.app
+      - name: Release it
+        if: steps.version.outputs.out != 'yes'
+        run: |
+          v=${{ steps.version.outputs.v }}
+          mv Markdown.zip "Markdown-$v.zip"
+          gh release create "v$v" "Markdown-$v.zip" --target "$GITHUB_SHA" --title "Markdown $v" --notes-file mac/release.md --prerelease

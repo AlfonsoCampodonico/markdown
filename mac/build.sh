@@ -6,11 +6,13 @@ cd "$(dirname "$0")/.."
 limen=${1:-limen}
 version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' limen.toml)
 app=dist/Markdown.app
+# the oldest macOS it is tried on
+export MACOSX_DEPLOYMENT_TARGET=15.0
 mkdir -p _build
 rm -rf "$app" _build/Markdown.iconset
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 "$limen" build markdown.lmn -o "$app/Contents/MacOS/markdown-notes"
-clang -O2 -Wall -fobjc-arc -mmacosx-version-min=13.0 mac/launch.m -framework AppKit -o "$app/Contents/MacOS/Markdown"
+clang -O2 -Wall -fobjc-arc mac/launch.m -framework AppKit -o "$app/Contents/MacOS/Markdown"
 swift mac/icon.swift _build/Markdown.iconset
 iconutil -c icns _build/Markdown.iconset -o "$app/Contents/Resources/Markdown.icns"
 cat > "$app/Contents/Info.plist" <<P
@@ -26,7 +28,7 @@ cat > "$app/Contents/Info.plist" <<P
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundleVersion</key><string>$version</string>
-  <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSDocumentsFolderUsageDescription</key><string>Your notes are in the folder you chose.</string>
