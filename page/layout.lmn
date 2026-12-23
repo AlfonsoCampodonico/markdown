@@ -62,7 +62,7 @@ fn tint() -> ui.Ink { ui.Sheer(ui.Grey, 0.16) }
 
 fn hair() -> ui.Ink { ui.Sheer(ui.Grey, 0.4) }
 
-fn pen(p: Paper) -> Pen { Pen { look: marks.plain(), size: p.size, ink: ui.Plain, struck: false, ground: None, to: None } }
+fn pen(p: Paper) -> Pen { Pen { look: marks.typed(), size: p.size, ink: ui.Plain, struck: false, ground: None, to: None } }
 
 fn nothing() -> Flow { Flow { height: 0.0, first: 0.0, marks: [], hits: [] } }
 
@@ -108,7 +108,7 @@ fn bits(p: Paper, spans: List[inline.Span], at: Pen, width: Float, mut out: List
             inline.Struck(x) => bits(p, x, { at with struck: true, ink: ui.Faint }, width, mut out),
             inline.Marked(x) => bits(p, x, { at with ground: Some(ui.Sheer(ui.Yellow, 0.35)) }, width, mut out),
             inline.Code(t) => {
-                let code = { at with look: { at.look with code: true, italic: false }, size: at.size * 0.88, ground: Some(tint()) }
+                let code = { at with look: { at.look with italic: false }, size: at.size * 0.94, ground: Some(tint()) }
                 let pad = Piece(marks.space(at.size * 0.22), code)
                 out.push(pad)
                 text(p, t, code, width - at.size, mut out)
@@ -258,7 +258,7 @@ fn block(p: Paper, b: blocks.Block, at: Pen, width: Float, depth: Int) -> Flow {
     match b {
         blocks.Heading(n, s) => prose(p, s, { at with size: size * heading_size(n), look: { at.look with bold: true }, ink: if n == 6 { ui.Faint } else { at.ink } }, width, blocks.Left),
         blocks.Para(s) => prose(p, s, at, width, blocks.Left),
-        blocks.Fenced(_, s) => code(p, s, size * 0.88, width),
+        blocks.Fenced(_, s) => code(p, s, size * 0.94, width),
         blocks.Formula(s) => display(p, s, at, width),
         blocks.Quote(inner) => {
             let pad = size * 1.1
@@ -278,7 +278,7 @@ fn block(p: Paper, b: blocks.Block, at: Pen, width: Float, depth: Int) -> Flow {
 
 fn code(p: Paper, s: Str, size: Float, width: Float) -> Flow {
     let pad = size * 0.9
-    let look = { marks.plain() with code: true }
+    let look = marks.typed()
     let one = p.fonts.width("x", size, look)
     let room = ((width - pad * 2.0) / one).to_int().max(8)
     let step = size * 1.5
@@ -366,7 +366,7 @@ fn list(p: Paper, from: Option[Int], items: List[blocks.Item], at: Pen, width: F
             },
             (None, Some(n)) => {
                 let s = "{n + i}."
-                out.marks.push(marks.Glyphs(pad - size * 0.45 - p.fonts.width(s, size, marks.plain()), y, s, size, marks.plain(), ui.Faint))
+                out.marks.push(marks.Glyphs(pad - size * 0.45 - p.fonts.width(s, size, marks.typed()), y, s, size, marks.typed(), ui.Faint))
             },
             (None, None) => {
                 let (x, dot) = (pad - size * 0.75, y - size * 0.28)

@@ -15,6 +15,8 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 clang -O2 -Wall -fobjc-arc mac/launch.m -framework AppKit -o "$app/Contents/MacOS/Markdown"
 swift mac/icon.swift _build/Markdown.iconset
 iconutil -c icns _build/Markdown.iconset -o "$app/Contents/Resources/Markdown.icns"
+# the font in it stays under its own license
+cp fonts/OFL.md "$app/Contents/Resources/LimenMono-OFL.md"
 cat > "$app/Contents/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

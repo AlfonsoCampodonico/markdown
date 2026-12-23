@@ -1,4 +1,4 @@
-The first version to try: a native Markdown editor for a folder of notes, with links between them, search, LaTeX, and an MCP server for assistants.
+The first version to try: a native Markdown editor for a folder of notes, with links between them, search, LaTeX, an MCP server for assistants, and its own monospaced font, Limen Mono.
 
 ## Install
 
