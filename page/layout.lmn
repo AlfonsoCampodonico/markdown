@@ -464,10 +464,10 @@ fn table(p: Paper, g: blocks.Grid, at: Pen, width: Float) -> Flow {
         if i == 0 { out.marks.push(marks.Patch(0.0, 0.0, whole, height, tint())) }
         let mut x = pad
         for (c, one) in cells.with_index() {
-            add(mut out, one, x, out.height + size * 0.2)
+            add(mut out, one, x, out.height + size * 0.27)
             x = x + widths[c] + pad * 2.0
         }
-        if i == 0 { out.first = cells[0].first + size * 0.2 }
+        if i == 0 { out.first = cells[0].first + size * 0.27 }
         out.height = out.height + height
         out.marks.push(marks.Patch(0.0, out.height - 0.5, whole, 1.0, hair()))
     }
