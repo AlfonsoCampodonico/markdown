@@ -24,11 +24,12 @@ for f in [t for t in r["threads"] if t.get("triggered")][0]["frames"][:45]:
 P
 }
 
-# drive NAME STEPS: stopped after 60 seconds
+# drive NAME STEPS: stopped after three minutes, since it compiles the app first,
+# which takes a slow Mac most of one
 drive() {
   UI_SHOT=$pics/$1 sh "$repo/dev/ui/drive.sh" "$repo/_build/limen" "$PWD/markdown.lmn" "$2" --grant "fs=$notes" &
   p=$!
-  (sleep 60; kill $p 2> /dev/null) & k=$!
+  (sleep 180; kill $p 2> /dev/null) & k=$!
   s=0; wait $p || s=$?
   kill $k 2> /dev/null || true
   wait $k 2> /dev/null || true
