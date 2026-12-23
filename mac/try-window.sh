@@ -10,6 +10,20 @@ rm -rf "$pics" _build/notes
 mkdir -p "$pics" _build/notes
 notes=$PWD/_build/notes
 
+# where a program that crashed was, from the report that macOS writes
+fell() {
+  sleep 8
+  r=$(ls -t "$HOME"/Library/Logs/DiagnosticReports/program*.ips 2> /dev/null | head -1)
+  [ "$r" ] || { echo "no crash report"; return 0; }
+  python3 - "$r" <<'P'
+import json, sys
+r = json.loads(open(sys.argv[1]).read().split("\n", 1)[1])
+print(r.get("exception"), r.get("termination"), r.get("asi"))
+for f in [t for t in r["threads"] if t.get("triggered")][0]["frames"][:45]:
+    print("  ", r["usedImages"][f["imageIndex"]].get("name"), f.get("symbol", hex(f["imageOffset"])), f.get("symbolLocation", ""))
+P
+}
+
 # drive NAME STEPS: stopped after 60 seconds
 drive() {
   UI_SHOT=$pics/$1 sh "$repo/dev/ui/drive.sh" "$repo/_build/limen" "$PWD/markdown.lmn" "$2" --grant "fs=$notes" &
@@ -19,6 +33,7 @@ drive() {
   kill $k 2> /dev/null || true
   wait $k 2> /dev/null || true
   echo "$1: exit $s"
+  [ $s = 0 ] || [ $s = 143 ] || fell
   return $s
 }
 
