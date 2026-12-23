@@ -42,9 +42,9 @@ func draw(_ px: Int) -> Data {
   NSGradient(starting: gray(1), ending: gray(0.925))!.draw(in: tile, angle: -90)
   // the heading mark
   gray(0.04).setFill()
-  for side in [-62.0, 62.0] {
-    NSRect(x: 426 + side - 44, y: 286, width: 88, height: 452).fill()
-    NSRect(x: 200, y: 512 + side - 44, width: 452, height: 88).fill()
+  for side in [-88.0, 88.0] {
+    NSRect(x: 426 + side - 31, y: 286, width: 62, height: 452).fill()
+    NSRect(x: 200, y: 512 + side - 31, width: 452, height: 62).fill()
   }
   // the text cursor after it
   NSColor(red: 0, green: 0.624, blue: 1, alpha: 1).setFill()
