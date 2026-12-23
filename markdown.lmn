@@ -27,7 +27,7 @@ fn letters() -> List[Bytes] {
 // Its own colours, after those of Pierre's editor themes, in light and dark.
 fn colours() -> List[(ui.Ink, ui.Ink, ui.Ink)] {
     [
-        (ui.Paper, ui.Rgb(255, 255, 255), ui.Rgb(10, 10, 10)),
+        (ui.Paper, ui.Rgb(255, 255, 255), ui.Rgb(25, 25, 25)),
         (ui.Plain, ui.Rgb(10, 10, 10), ui.Rgb(250, 250, 250)),
         (ui.Faint, ui.Rgb(115, 115, 115), ui.Rgb(140, 140, 140)),
         (ui.Grey, ui.Rgb(115, 115, 115), ui.Rgb(140, 140, 140)),
