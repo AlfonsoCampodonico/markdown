@@ -1,0 +1,772 @@
+// The part of LaTeX's math that a note is likely to use, as a tree.
+//
+// A command that is not known here stays in the tree by its name, so a page
+// can show it as it was written instead of leaving a gap.
+use text
+
+// What a sign is, which decides the space around it.
+pub enum Kind {
+    Ord,
+    Operator,
+    Binary,
+    Relation,
+    Open,
+    Close,
+    Comma,
+}
+
+pub enum Face {
+    Upright,
+    Slanted,
+    Heavy,
+    Typed,
+}
+
+pub enum Tex {
+    Sign(Str, Kind, Face),
+    // a large sign or a name; whether its limits go over and under it
+    Large(Str, Bool),
+    Name(Str, Bool),
+    Group(List[Tex]),
+    // over, under, and whether there is a line between
+    Fraction(Tex, Tex, Bool),
+    // the root's degree, if it has one, and what is under it
+    Root(Option[Tex], Tex),
+    // what they are on, below and above
+    Scripts(Tex, Option[Tex], Option[Tex]),
+    // in signs as tall as what they hold; "" for none
+    Fenced(Str, List[Tex], Str),
+    // rows of cells, and each column's side: l, c or r
+    Rows(List[List[Tex]], Str),
+    // a sign over it: hat, bar, vec and the like
+    Accent(Str, Tex),
+    // a label over or under it, with a brace or without
+    Labelled(Tex, Option[Tex], Option[Tex], Str),
+    Words(Str, Face),
+    // in ems
+    Space(Float),
+    // framed
+    Boxed(Tex),
+    Unknown(Str),
+}
+
+struct Reader {
+    s: Str,
+    b: List[Int],
+    i: Int,
+    face: Option[Face],
+}
+
+pub fn parse(s: Str) -> Tex {
+    let mut r = Reader { s, b: s.bytes(), i: 0, face: None }
+    let rows = r.rows("")
+    match rows {
+        [[one]] => one,
+        [] => Group([]),
+        // lines or columns outside any environment
+        many => Rows(many, "rl"),
+    }
+}
+
+fn skip_space(mut self: Reader) {
+    while let Some(c) = self.b.get(self.i) && text.is_space(c) { self.i = self.i + 1 }
+    // a comment goes to the end of its line
+    if self.b.get(self.i) == Some(37) {
+        while let Some(c) = self.b.get(self.i) && c != 10 { self.i = self.i + 1 }
+        self.skip_space()
+    }
+}
+
+fn done(self: Reader) -> Bool { self.i >= self.b.len() }
+
+fn sees(self: Reader, what: Str) -> Bool { self.s.slice(self.i, self.i + what.len()) == what }
+
+fn eat(mut self: Reader, what: Str) -> Bool {
+    if !self.sees(what) { return false }
+    self.i = self.i + what.len()
+    true
+}
+
+// The command at the cursor, without taking it: `\frac` is "frac".
+fn command(self: Reader) -> Option[Str] {
+    if self.b.get(self.i) != Some(92) { return None }
+    let mut e = self.i + 1
+    while text.is_alpha(self.b.get(e) ?? 0) { e = e + 1 }
+    if e == self.i + 1 { e = e + 1 }
+    Some(self.s.slice(self.i + 1, e))
+}
+
+// One sign, of however many bytes.
+fn sign(mut self: Reader) -> Str {
+    let mut e = self.i + 1
+    while let Some(c) = self.b.get(e) && c >= 128 && c < 192 { e = e + 1 }
+    let one = self.s.slice(self.i, e)
+    self.i = e
+    one
+}
+
+// What is between `{` and its `}`, as written.
+fn braced(mut self: Reader) -> Str {
+    self.skip_space()
+    if !self.sees("\{") {
+        return if self.done() { "" } else { self.sign() }
+    }
+    let from = self.i + 1
+    let mut depth = 0
+    while let Some(c) = self.b.get(self.i) {
+        if c == 92 {
+            self.i = self.i + 1
+        } else if c == 123 {
+            depth = depth + 1
+        } else if c == 125 {
+            depth = depth - 1
+            if depth == 0 {
+                self.i = self.i + 1
+                return self.s.slice(from, self.i - 1)
+            }
+        }
+        self.i = self.i + 1
+    }
+    self.s.slice(from, self.s.len())
+}
+
+fn argument(mut self: Reader) -> Tex {
+    self.skip_space()
+    if self.done() { return Group([]) }
+    if self.sees("\{") { return self.grouped() }
+    // `x_12` is x with a 1 below
+    if text.is_digit(self.b[self.i]) { return self.plain(self.sign()) }
+    self.atom() ?? Group([])
+}
+
+fn grouped(mut self: Reader) -> Tex {
+    self.i = self.i + 1
+    let inner = self.row()
+    let _ = self.eat("}")
+    one_of(inner)
+}
+
+fn one_of(xs: List[Tex]) -> Tex {
+    match xs {
+        [one] => one,
+        many => Group(many),
+    }
+}
+
+// `[...]` after a command.
+fn optional(mut self: Reader) -> Option[Str] {
+    self.skip_space()
+    if !self.sees("[") { return None }
+    let end = self.s.slice(self.i, self.s.len()).index_of("]")?
+    let inner = self.s.slice(self.i + 1, self.i + end)
+    self.i = self.i + end + 1
+    Some(inner)
+}
+
+// Everything up to what ends a row, a cell or a group.
+fn row(mut self: Reader) -> List[Tex] {
+    let mut out: List[Tex] = []
+    while true {
+        self.skip_space()
+        if self.done() || self.sees("}") || self.sees("&") { break }
+        match self.command() {
+            Some("\\" | "end" | "right" | "cr" | "newline") => { break },
+            Some("over" | "atop") => {
+                let line = self.command() == Some("over")
+                self.i = self.i + 5
+                return [Fraction(Group(out), Group(self.row()), line)]
+            },
+            _ => {},
+        }
+        let Some(a) = self.atom() else { continue }
+        out.push(self.scripts(a))
+    }
+    out
+}
+
+fn scripts(mut self: Reader, on: Tex) -> Tex {
+    let mut low: Option[Tex] = None
+    let mut high: Option[Tex] = None
+    let mut on = on
+    while true {
+        self.skip_space()
+        if self.command() == Some("limits") || self.command() == Some("nolimits") {
+            let over = self.command() == Some("limits")
+            self.i = self.i + (if over { 7 } else { 9 })
+            on = match on {
+                Large(s, _) => Large(s, over),
+                Name(s, _) => Name(s, over),
+                other => other,
+            }
+        } else if low.is_none() && self.eat("_") {
+            low = Some(self.argument())
+        } else if high.is_none() && self.eat("^") {
+            high = Some(self.argument())
+        } else if self.sees("'") {
+            let mut primes = ""
+            while self.eat("'") { primes = primes + "′" }
+            let more = Sign(primes, Ord, Upright)
+            high = match high {
+                Some(h) => Some(Group([more, h])),
+                None => if self.eat("^") { Some(Group([more, self.argument()])) } else { Some(more) },
+            }
+        } else {
+            break
+        }
+    }
+    if low.is_none() && high.is_none() { return on }
+    match on {
+        Labelled(x, None, under, brace) if high.is_some() => Labelled(x, high, under, brace),
+        Labelled(x, over, None, brace) if low.is_some() => Labelled(x, over, low, brace),
+        _ => Scripts(on, low, high),
+    }
+}
+
+fn rows(mut self: Reader, end: Str) -> List[List[Tex]] {
+    let mut out: List[List[Tex]] = []
+    let mut line: List[Tex] = []
+    while true {
+        line.push(one_of(self.row()))
+        if self.eat("&") { continue }
+        match self.command() {
+            Some("\\" | "cr" | "newline") => {
+                self.i = self.i + 1 + (self.command() ?? "").len()
+                // `\\[4pt]`
+                let _ = self.optional()
+                out.push(line)
+                line = []
+            },
+            Some("end") if end != "" => {
+                self.i = self.i + 4
+                let _ = self.braced()
+                break
+            },
+            _ => {
+                if self.done() { break }
+                // a brace or a command that closes nothing
+                self.i = self.i + 1
+            },
+        }
+    }
+    if line != [Group([])] || out.is_empty() { out.push(line) }
+    out
+}
+
+fn plain(self: Reader, s: Str) -> Tex { Sign(s, Ord, self.face ?? Upright) }
+
+fn atom(mut self: Reader) -> Option[Tex] {
+    let c = self.b[self.i]
+    if c == 123 { return Some(self.grouped()) }
+    if let Some(name) = self.command() {
+        self.i = self.i + 1 + name.len()
+        return self.ordered(name)
+    }
+    if text.is_digit(c) {
+        let from = self.i
+        while text.is_digit(self.b.get(self.i) ?? 0) || (self.sees(".") && text.is_digit(self.b.get(self.i + 1) ?? 0)) { self.i = self.i + 1 }
+        return Some(self.plain(self.s.slice(from, self.i)))
+    }
+    // a script with nothing to be on
+    if c == 95 || c == 94 { return Some(Group([])) }
+    let s = self.sign()
+    if text.is_alpha(c) { return Some(Sign(s, Ord, self.face ?? Slanted)) }
+    let (s, kind) = match s {
+        "+" | "±" | "×" | "·" => (s, Binary),
+        "-" => ("−", Binary),
+        "*" => ("∗", Binary),
+        "=" | "<" | ">" | ":" | "≤" | "≥" | "≠" | "≈" | "∈" | "→" => (s, Relation),
+        "(" | "[" => (s, Open),
+        ")" | "]" | "!" | "?" => (s, Close),
+        "," | ";" => (s, Comma),
+        "~" => { return Some(Space(0.33)) },
+        _ => (s, Ord),
+    }
+    Some(Sign(s, kind, Upright))
+}
+
+// A command's argument with another face for its letters.
+fn faced(mut self: Reader, face: Face) -> Tex {
+    let was = self.face
+    self.face = Some(face)
+    let x = self.argument()
+    self.face = was
+    x
+}
+
+// The sign after `\left` and the like.
+fn fence(mut self: Reader) -> Str {
+    self.skip_space()
+    if self.done() { return "" }
+    let s = match self.command() {
+        Some(name) => {
+            self.i = self.i + 1 + name.len()
+            match name {
+                "\{" | "lbrace" => "\{",
+                "\}" | "rbrace" => "}",
+                "langle" => "⟨",
+                "rangle" => "⟩",
+                "lfloor" => "⌊",
+                "rfloor" => "⌋",
+                "lceil" => "⌈",
+                "rceil" => "⌉",
+                "|" | "Vert" | "lVert" | "rVert" => "‖",
+                "vert" | "lvert" | "rvert" | "mid" => "|",
+                _ => "",
+            }
+        },
+        None => self.sign(),
+    }
+    match s {
+        "." => "",
+        "<" => "⟨",
+        ">" => "⟩",
+        _ => s,
+    }
+}
+
+fn environment(mut self: Reader) -> Tex {
+    let name = self.braced().replace("*", "")
+    let sides = if name == "array" { self.braced().chars().filter(|c| c == "l" || c == "c" || c == "r").join("") } else { "" }
+    if name == "alignedat" || name == "alignat" {
+        let _ = self.braced()
+    }
+    let rows = self.rows(name)
+    match name {
+        "matrix" | "smallmatrix" => Rows(rows, "c"),
+        "pmatrix" => Fenced("(", [Rows(rows, "c")], ")"),
+        "bmatrix" => Fenced("[", [Rows(rows, "c")], "]"),
+        "Bmatrix" => Fenced("\{", [Rows(rows, "c")], "}"),
+        "vmatrix" => Fenced("|", [Rows(rows, "c")], "|"),
+        "Vmatrix" => Fenced("‖", [Rows(rows, "c")], "‖"),
+        "cases" => Fenced("\{", [Rows(rows, "l")], ""),
+        "array" => Rows(rows, if sides == "" { "c" } else { sides }),
+        "gather" | "gathered" | "equation" | "multline" => if let [[one]] = rows { one } else { Rows(rows, "c") },
+        // `&=` belongs to the sides that `r` and `l` give it
+        _ => Rows(rows, "rl"),
+    }
+}
+
+fn ordered(mut self: Reader, name: Str) -> Option[Tex] {
+    let sign = |s: Str, k: Kind| Some(Sign(s, k, Upright))
+    match name {
+        "frac" | "dfrac" | "tfrac" | "cfrac" => {
+            let over = self.argument()
+            Some(Fraction(over, self.argument(), true))
+        },
+        "binom" | "dbinom" | "tbinom" => {
+            let over = self.argument()
+            Some(Fenced("(", [Fraction(over, self.argument(), false)], ")"))
+        },
+        "sqrt" => {
+            let degree = self.optional().map(|s| parse(s))
+            Some(Root(degree, self.argument()))
+        },
+        "left" => {
+            let open = self.fence()
+            let mut inner: List[Tex] = []
+            while true {
+                inner = inner + self.row()
+                // `|` in the middle stays a sign
+                if self.command() == Some("right") || self.done() { break }
+                self.i = self.i + 1
+            }
+            let mut close = ""
+            if self.command() == Some("right") {
+                self.i = self.i + 6
+                close = self.fence()
+            }
+            Some(Fenced(open, inner, close))
+        },
+        "right" => None,
+        "big" | "Big" | "bigg" | "Bigg" | "bigl" | "bigr" | "Bigl" | "Bigr" | "biggl" | "biggr" | "Biggl" | "Biggr" | "middle" => sign(self.fence(), Ord),
+        "begin" => Some(self.environment()),
+        "end" => {
+            let _ = self.braced()
+            None
+        },
+        "text" | "textrm" | "mbox" | "hbox" | "textnormal" => Some(Words(self.braced(), Upright)),
+        "textbf" => Some(Words(self.braced(), Heavy)),
+        "textit" | "emph" => Some(Words(self.braced(), Slanted)),
+        "texttt" => Some(Words(self.braced(), Typed)),
+        "operatorname" => {
+            let over = self.eat("*")
+            Some(Name(self.braced(), over))
+        },
+        "mathrm" | "mathnormal" | "rm" | "mathsf" => Some(self.faced(Upright)),
+        "mathbf" | "boldsymbol" | "bm" | "bf" | "pmb" => Some(self.faced(Heavy)),
+        "mathit" => Some(self.faced(Slanted)),
+        "mathtt" => Some(self.faced(Typed)),
+        "mathbb" => Some(drawn(self.braced(), double)),
+        "mathcal" | "mathscr" => Some(drawn(self.braced(), script)),
+        "mathfrak" => Some(drawn(self.braced(), broken)),
+        "hat" | "widehat" | "bar" | "overline" | "vec" | "dot" | "ddot" | "tilde" | "widetilde" | "underline" | "overrightarrow" | "check" | "cancel" => {
+            let over = match name {
+                "widehat" => "hat",
+                "overline" => "bar",
+                "widetilde" => "tilde",
+                "overrightarrow" => "vec",
+                _ => name,
+            }
+            Some(Accent(over, self.argument()))
+        },
+        "overbrace" => Some(Labelled(self.argument(), None, None, "over")),
+        "underbrace" => Some(Labelled(self.argument(), None, None, "under")),
+        "overset" | "stackrel" => {
+            let over = self.argument()
+            Some(Labelled(self.argument(), Some(over), None, ""))
+        },
+        "underset" => {
+            let under = self.argument()
+            Some(Labelled(self.argument(), None, Some(under), ""))
+        },
+        "xrightarrow" | "xleftarrow" => {
+            let under = self.optional().map(|s| parse(s))
+            Some(Labelled(Sign(if name == "xrightarrow" { "⟶" } else { "⟵" }, Relation, Upright), Some(self.argument()), under, ""))
+        },
+        "boxed" | "fbox" => Some(Boxed(self.argument())),
+        "not" => {
+            self.skip_space()
+            if self.done() { return None }
+            match self.atom() {
+                Some(Sign(s, k, f)) => Some(Sign(refused(s), k, f)),
+                other => other,
+            }
+        },
+        "bmod" => Some(Name("mod", false)),
+        "pmod" => {
+            let by = self.argument()
+            Some(Group([Space(0.6), Sign("(", Open, Upright), Name("mod", false), by, Sign(")", Close, Upright)]))
+        },
+        "tag" => {
+            let own = self.braced()
+            Some(Group([Space(2.0), Words("({own})", Upright)]))
+        },
+        "label" | "color" | "vspace" | "ref" => {
+            let _ = self.braced()
+            None
+        },
+        "hspace" => {
+            let _ = self.eat("*")
+            let _ = self.braced()
+            Some(Space(1.0))
+        },
+        "phantom" | "hphantom" => {
+            let _ = self.argument()
+            Some(Space(1.0))
+        },
+        "displaystyle" | "textstyle" | "scriptstyle" | "nonumber" | "notag" | "limits" | "nolimits" | "hline" | "centering" | "mathstrut" => None,
+        "," | "thinspace" => Some(Space(0.17)),
+        ":" | ">" | "medspace" => Some(Space(0.22)),
+        ";" | "thickspace" => Some(Space(0.28)),
+        "!" => Some(Space(-0.17)),
+        " " | "\n" | "space" | "enspace" => Some(Space(0.33)),
+        "quad" => Some(Space(1.0)),
+        "qquad" => Some(Space(2.0)),
+        "\{" | "lbrace" => sign("\{", Open),
+        "\}" | "rbrace" => sign("}", Close),
+        "%" | "$" | "#" | "&" | "_" => sign(name, Ord),
+        "langle" => sign("⟨", Open),
+        "rangle" => sign("⟩", Close),
+        "lfloor" => sign("⌊", Open),
+        "rfloor" => sign("⌋", Close),
+        "lceil" => sign("⌈", Open),
+        "rceil" => sign("⌉", Close),
+        "lvert" => sign("|", Open),
+        "rvert" => sign("|", Close),
+        "lVert" => sign("‖", Open),
+        "rVert" => sign("‖", Close),
+        "|" | "Vert" => sign("‖", Ord),
+        "vert" => sign("|", Ord),
+        "colon" => sign(":", Comma),
+        "sum" => Some(Large("∑", true)),
+        "prod" => Some(Large("∏", true)),
+        "coprod" => Some(Large("∐", true)),
+        "bigcup" => Some(Large("⋃", true)),
+        "bigcap" => Some(Large("⋂", true)),
+        "bigoplus" => Some(Large("⨁", true)),
+        "bigotimes" => Some(Large("⨂", true)),
+        "bigvee" => Some(Large("⋁", true)),
+        "bigwedge" => Some(Large("⋀", true)),
+        "int" => Some(Large("∫", false)),
+        "iint" => Some(Large("∬", false)),
+        "iiint" => Some(Large("∭", false)),
+        "oint" => Some(Large("∮", false)),
+        "lim" | "max" | "min" | "sup" | "inf" | "det" | "gcd" | "Pr" => Some(Name(name, true)),
+        "limsup" => Some(Name("lim sup", true)),
+        "liminf" => Some(Name("lim inf", true)),
+        "argmax" => Some(Name("arg max", true)),
+        "argmin" => Some(Name("arg min", true)),
+        "sin" | "cos" | "tan" | "cot" | "sec" | "csc" | "arcsin" | "arccos" | "arctan" | "sinh" | "cosh" | "tanh" | "log" | "ln" | "lg" | "exp" | "arg" | "deg" | "dim" | "hom" | "ker" => Some(Name(name, false)),
+        _ => {
+            if let Some(s) = letter(name) {
+                // small Greek letters slant, as Latin ones do
+                let small = name.slice(0, 1) >= "a"
+                return Some(Sign(s, Ord, self.face ?? (if small { Slanted } else { Upright })))
+            }
+            if let Some(s) = binary(name) { return sign(s, Binary) }
+            if let Some(s) = relation(name) { return sign(s, Relation) }
+            if let Some(s) = ordinary(name) { return sign(s, Ord) }
+            Some(Unknown("\\{name}"))
+        },
+    }
+}
+
+fn letter(name: Str) -> Option[Str] {
+    Some(match name {
+        "alpha" => "α",
+        "beta" => "β",
+        "gamma" => "γ",
+        "delta" => "δ",
+        "epsilon" => "ϵ",
+        "varepsilon" => "ε",
+        "zeta" => "ζ",
+        "eta" => "η",
+        "theta" => "θ",
+        "vartheta" => "ϑ",
+        "iota" => "ι",
+        "kappa" => "κ",
+        "lambda" => "λ",
+        "mu" => "μ",
+        "nu" => "ν",
+        "xi" => "ξ",
+        "omicron" => "ο",
+        "pi" => "π",
+        "varpi" => "ϖ",
+        "rho" => "ρ",
+        "varrho" => "ϱ",
+        "sigma" => "σ",
+        "varsigma" => "ς",
+        "tau" => "τ",
+        "upsilon" => "υ",
+        "phi" => "ϕ",
+        "varphi" => "φ",
+        "chi" => "χ",
+        "psi" => "ψ",
+        "omega" => "ω",
+        "Gamma" => "Γ",
+        "Delta" => "Δ",
+        "Theta" => "Θ",
+        "Lambda" => "Λ",
+        "Xi" => "Ξ",
+        "Pi" => "Π",
+        "Sigma" => "Σ",
+        "Upsilon" => "Υ",
+        "Phi" => "Φ",
+        "Psi" => "Ψ",
+        "Omega" => "Ω",
+        _ => { return None },
+    })
+}
+
+fn binary(name: Str) -> Option[Str] {
+    Some(match name {
+        "times" => "×",
+        "cdot" => "·",
+        "div" => "÷",
+        "pm" => "±",
+        "mp" => "∓",
+        "ast" => "∗",
+        "star" => "⋆",
+        "circ" => "∘",
+        "bullet" => "•",
+        "cup" => "∪",
+        "cap" => "∩",
+        "setminus" => "∖",
+        "land" | "wedge" => "∧",
+        "lor" | "vee" => "∨",
+        "oplus" => "⊕",
+        "ominus" => "⊖",
+        "otimes" => "⊗",
+        "odot" => "⊙",
+        "dagger" => "†",
+        "sqcup" => "⊔",
+        "sqcap" => "⊓",
+        _ => { return None },
+    })
+}
+
+fn relation(name: Str) -> Option[Str] {
+    Some(match name {
+        "le" | "leq" | "leqslant" => "≤",
+        "ge" | "geq" | "geqslant" => "≥",
+        "ne" | "neq" => "≠",
+        "lt" => "<",
+        "gt" => ">",
+        "ll" => "≪",
+        "gg" => "≫",
+        "equiv" => "≡",
+        "approx" => "≈",
+        "sim" => "∼",
+        "simeq" => "≃",
+        "cong" => "≅",
+        "propto" => "∝",
+        "coloneqq" => "≔",
+        "in" => "∈",
+        "notin" => "∉",
+        "ni" => "∋",
+        "subset" => "⊂",
+        "subseteq" => "⊆",
+        "supset" => "⊃",
+        "supseteq" => "⊇",
+        "mid" => "∣",
+        "parallel" => "∥",
+        "perp" => "⊥",
+        "vdash" => "⊢",
+        "models" | "vDash" => "⊨",
+        "prec" => "≺",
+        "succ" => "≻",
+        "to" | "rightarrow" => "→",
+        "gets" | "leftarrow" => "←",
+        "leftrightarrow" => "↔",
+        "Rightarrow" => "⇒",
+        "Leftarrow" => "⇐",
+        "Leftrightarrow" => "⇔",
+        "implies" | "Longrightarrow" => "⟹",
+        "impliedby" | "Longleftarrow" => "⟸",
+        "iff" | "Longleftrightarrow" => "⟺",
+        "longrightarrow" => "⟶",
+        "longleftarrow" => "⟵",
+        "mapsto" => "↦",
+        "longmapsto" => "⟼",
+        "hookrightarrow" => "↪",
+        "uparrow" => "↑",
+        "downarrow" => "↓",
+        "rightharpoonup" => "⇀",
+        "rightleftharpoons" => "⇌",
+        _ => { return None },
+    })
+}
+
+fn ordinary(name: Str) -> Option[Str] {
+    Some(match name {
+        "infty" => "∞",
+        "partial" => "∂",
+        "nabla" => "∇",
+        "forall" => "∀",
+        "exists" => "∃",
+        "nexists" => "∄",
+        "neg" | "lnot" => "¬",
+        "emptyset" | "varnothing" => "∅",
+        "hbar" => "ℏ",
+        "ell" => "ℓ",
+        "Re" => "ℜ",
+        "Im" => "ℑ",
+        "wp" => "℘",
+        "aleph" => "ℵ",
+        "angle" => "∠",
+        "triangle" => "△",
+        "square" | "Box" => "□",
+        "blacksquare" | "qed" => "■",
+        "prime" => "′",
+        "degree" => "°",
+        "ldots" | "dots" | "dotsc" | "dotso" => "…",
+        "cdots" | "dotsb" | "dotsm" => "⋯",
+        "vdots" => "⋮",
+        "ddots" => "⋱",
+        "top" => "⊤",
+        "bot" => "⊥",
+        "therefore" => "∴",
+        "because" => "∵",
+        "checkmark" => "✓",
+        "backslash" => "\\",
+        "imath" => "ı",
+        "jmath" => "ȷ",
+        "S" => "§",
+        "pounds" => "£",
+        _ => { return None },
+    })
+}
+
+fn refused(s: Str) -> Str {
+    match s {
+        "=" => "≠",
+        "∈" => "∉",
+        "<" => "≮",
+        ">" => "≯",
+        "≤" => "≰",
+        "≥" => "≱",
+        "⊂" => "⊄",
+        "⊆" => "⊈",
+        "≡" => "≢",
+        "∃" => "∄",
+        "∼" => "≁",
+        "≈" => "≉",
+        // a line through what has no sign of its own
+        _ => s + "\u{338}",
+    }
+}
+
+fn drawn(s: Str, f: fn(Int) -> Int) -> Tex {
+    one_of(s.trim().bytes().map(|c| Sign(if text.is_alpha(c) || text.is_digit(c) { f(c).to_char() } else { c.to_char() }, Ord, Upright)))
+}
+
+fn double(c: Int) -> Int {
+    match c {
+        67 => 0x2102,
+        72 => 0x210d,
+        78 => 0x2115,
+        80 => 0x2119,
+        81 => 0x211a,
+        82 => 0x211d,
+        90 => 0x2124,
+        _ => if text.is_digit(c) { 0x1d7d8 + c - 48 } else if c > 96 { 0x1d552 + c - 97 } else { 0x1d538 + c - 65 },
+    }
+}
+
+fn script(c: Int) -> Int {
+    match c {
+        66 => 0x212c,
+        69 => 0x2130,
+        70 => 0x2131,
+        72 => 0x210b,
+        73 => 0x2110,
+        76 => 0x2112,
+        77 => 0x2133,
+        82 => 0x211b,
+        101 => 0x212f,
+        103 => 0x210a,
+        111 => 0x2134,
+        _ => if text.is_digit(c) { c } else if c > 96 { 0x1d4b6 + c - 97 } else { 0x1d49c + c - 65 },
+    }
+}
+
+fn broken(c: Int) -> Int {
+    match c {
+        67 => 0x212d,
+        72 => 0x210c,
+        73 => 0x2111,
+        82 => 0x211c,
+        90 => 0x2128,
+        _ => if text.is_digit(c) { c } else if c > 96 { 0x1d51e + c - 97 } else { 0x1d504 + c - 65 },
+    }
+}
+
+fn x() -> Tex { Sign("x", Ord, Slanted) }
+
+fn n(s: Str) -> Tex { Sign(s, Ord, Upright) }
+
+test "signs and scripts" {
+    assert_eq(parse("x+12"), Group([x(), Sign("+", Binary, Upright), n("12")]))
+    assert_eq(parse("x_1^\{2}"), Scripts(x(), Some(n("1")), Some(n("2"))))
+    assert_eq(parse("x'^2"), Scripts(x(), None, Some(Group([n("′"), n("2")]))))
+    assert_eq(parse("\\alpha \\le \\Omega"), Group([Sign("α", Ord, Slanted), Sign("≤", Relation, Upright), Sign("Ω", Ord, Upright)]))
+    assert_eq(parse("\\not= % why\nx"), Group([Sign("≠", Relation, Upright), x()]))
+}
+
+test "what holds other things" {
+    assert_eq(parse("\\frac12"), Fraction(n("1"), n("2"), true))
+    assert_eq(parse("\\sqrt[3]\{x}"), Root(Some(n("3")), x()))
+    assert_eq(parse("\\left( x \\right]"), Fenced("(", [x()], "]"))
+    assert_eq(parse("\\sum_\{x}^x"), Scripts(Large("∑", true), Some(x()), Some(x())))
+    assert_eq(parse("\\begin\{pmatrix}1&2\\\\x&x\\\\\\end\{pmatrix}"), Fenced("(", [Rows([[n("1"), n("2")], [x(), x()]], "c")], ")"))
+    assert_eq(parse("\\underbrace\{x}_x"), Labelled(x(), None, Some(x()), "under"))
+    assert_eq(parse("\\mathbf\{x}\\mathbb R"), Group([Sign("x", Ord, Heavy), n("ℝ")]))
+    assert_eq(parse("\\text\{if x}"), Words("if x", Upright))
+}
+
+test "what is not known, or not closed" {
+    assert_eq(parse("\\zzz x"), Group([Unknown("\\zzz"), x()]))
+    for s in ["", "\{", "}", "\\", "^", "_", "\\frac", "\\left(", "\\right)", "\\begin\{cases} x", "\\end\{x}", "&", "x^", "\\sqrt[", "\\text\{a", "\\not", "\\\\", "'"] {
+        let _ = parse(s)
+    }
+}

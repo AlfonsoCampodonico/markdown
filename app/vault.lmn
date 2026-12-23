@@ -1,0 +1,384 @@
+// A folder of notes: the Markdown files in it, and the links between them.
+//
+// Everything here works on notes already read, so the window and the MCP
+// server share it.
+use md/blocks
+use path
+use text
+
+pub struct Note {
+    // from the notes' folder, such as `work/plan.md`
+    pub path: Str,
+    pub text: Str,
+}
+
+pub struct Vault {
+    // sorted by their paths
+    pub notes: List[Note],
+    pub folders: List[Str],
+}
+
+pub fn is_note(p: Str) -> Bool {
+    let e = path.ext(p).to_lower()
+    e == ".md" || e == ".markdown"
+}
+
+// Files and folders that start with a dot are other programs' own, or in the
+// trash.
+fn is_hidden(p: Str) -> Bool { p.split("/").any(|s| s.starts_with(".")) }
+
+// Every note's path and every folder's.
+pub fn list(fs: Fs) -> Result[(List[Str], List[Str]), IoError] {
+    let mut notes: List[Str] = []
+    let mut folders: List[Str] = []
+    look(fs, "", mut notes, mut folders)?
+    Ok((notes.sort(), folders.sort()))
+}
+
+// A walk that does not go in `.git` or `node_modules`, which can be large.
+fn look(fs: Fs, dir: Str, mut notes: List[Str], mut folders: List[Str]) -> Result[(), IoError] {
+    for name in fs.list(dir)? {
+        if name.starts_with(".") || name == "node_modules" { continue }
+        let p = if dir == "" { name } else { "{dir}/{name}" }
+        if is_note(name) {
+            notes.push(p)
+        } else if fs.is_dir(p) {
+            folders.push(p)
+            // a folder that can't be read is shown empty
+            let _ = look(fs, p, mut notes, mut folders)
+        }
+    }
+    Ok(())
+}
+
+pub fn load(fs: Fs) -> Result[Vault, IoError] {
+    let (paths, folders) = list(fs)?
+    let mut notes: List[Note] = []
+    for p in paths {
+        if let Ok(text) = fs.read(p) { notes.push(Note { path: p, text }) }
+    }
+    Ok(Vault { notes, folders })
+}
+
+pub fn title(p: Str) -> Str { path.stem(p) }
+
+// The folder a path is in; "" for the notes' own.
+pub fn folder(p: Str) -> Str {
+    match p.last_index_of("/") {
+        Some(i) => p.slice(0, i),
+        None => "",
+    }
+}
+
+pub fn within(dir: Str, name: Str) -> Str {
+    if dir == "" { name } else { "{dir}/{name}" }
+}
+
+pub fn find(self: Vault, p: Str) -> Option[Int] {
+    let i = self.notes.partition_point(|n| n.path < p)
+    if let Some(n) = self.notes.get(i) && n.path == p { Some(i) } else { None }
+}
+
+pub fn text_of(self: Vault, p: Str) -> Option[Str] { self.find(p).map(|i| self.notes[i].text) }
+
+// Adds a note, or gives it another text.
+pub fn put(mut self: Vault, p: Str, text: Str) {
+    let i = self.notes.partition_point(|n| n.path < p)
+    let n = Note { path: p, text }
+    if let Some(had) = self.notes.get(i) && had.path == p {
+        self.notes[i] = n
+    } else {
+        self.notes = self.notes.take(i) + [n] + self.notes.skip(i)
+    }
+}
+
+pub fn drop(mut self: Vault, p: Str) { self.notes = self.notes.filter(|n| n.path != p) }
+
+// Why a path can't be a note's or a folder's, if it can't.
+pub fn refuse(p: Str) -> Option[Str] {
+    if p.trim() == "" { return Some("A note needs a name.") }
+    if p.starts_with("/") || path.clean(p) != p { return Some("“{p}” isn’t a path inside the notes’ folder.") }
+    if is_hidden(p) { return Some("A name can’t start with a dot.") }
+    if ["\\", ":", "\n", "\0", "[", "]", "#", "|"].any(|c| p.contains(c)) { return Some("A name can’t have \\ : [ ] # or | in it, since links couldn’t say it.") }
+    None
+}
+
+// `name.md`, or `name 2.md` when that is taken.
+pub fn free(self: Vault, dir: Str, name: Str) -> Str {
+    let mut n = 1
+    while true {
+        let p = within(dir, if n == 1 { "{name}.md" } else { "{name} {n}.md" })
+        let low = p.to_lower()
+        if !self.notes.any(|x| x.path.to_lower() == low) { return p }
+        n = n + 1
+    }
+    name
+}
+
+// ---------- links ----------
+
+// A link in a text: where the name of the note it goes to is, in bytes.
+pub struct Link {
+    pub from: Int,
+    pub to: Int,
+    pub target: Str,
+    // `[[target]]`, or `[text](target)`
+    pub wiki: Bool,
+}
+
+pub fn links(s: Str) -> List[Link] {
+    let mut out: List[Link] = []
+    let mut start = 0
+    let mut code: Option[Str] = None
+    for line in s.split("\n") {
+        let t = line.trim()
+        let sign = t.slice(0, 3)
+        if let Some(c) = code {
+            if sign == c { code = None }
+        } else if sign == "```" || sign == "~~~" {
+            code = Some(sign)
+        } else if line.contains("](") || line.contains("[[") {
+            in_line(line, start, mut out)
+        }
+        start = start + line.len() + 1
+    }
+    out
+}
+
+fn in_line(line: Str, start: Int, mut out: List[Link]) {
+    let mut i = 0
+    while i < line.len() {
+        let rest = line.slice(i, line.len())
+        let wiki = rest.index_of("[[")
+        let plain = rest.index_of("](")
+        let first = match (wiki, plain) {
+            (None, None) => { return },
+            (Some(a), Some(b)) => a.min(b),
+            (Some(a), None) => a,
+            (None, Some(b)) => b,
+        }
+        let own = wiki == Some(first)
+        let from = i + first + 2
+        let inner = line.slice(from, line.len())
+        let Some(end) = inner.index_of(if own { "]]" } else { ")" }) else { return }
+        i = from + end
+        let whole = inner.slice(0, end)
+        let mut target = whole
+        for stop in if own { ["|", "#"] } else { ["#", " \""] } { target = target.slice(0, target.index_of(stop) ?? target.len()) }
+        if own && target.ends_with("\\") { target = target.slice(0, target.len() - 1) }
+        if target.trim() == "" || (!own && (target.contains("://") || target.starts_with("mailto:"))) { continue }
+        out.push(Link { from: start + from, to: start + from + target.len(), target, wiki: own })
+    }
+}
+
+// Notes by their names, which links use.
+pub struct Names {
+    // by the name without its ending, in small letters
+    by: Map[Str, List[Str]],
+}
+
+pub fn names(paths: List[Str]) -> Names { Names { by: paths.group_by(|p| title(p).to_lower()) } }
+
+fn without_end(p: Str) -> Str {
+    if is_note(p) { p.slice(0, p.len() - path.ext(p).len()) } else { p }
+}
+
+// The note a link in `from` goes to. A name alone is the nearest note of that
+// name: one in the same folder, or the one least deep.
+pub fn resolve(self: Names, from: Str, target: Str) -> Option[Str] {
+    let target = target.replace("%20", " ").trim()
+    let whole = without_end(if target.starts_with("/") { target.slice(1, target.len()) } else { target }).to_lower()
+    let all = self.by.get(path.base(whole))?
+    // from the note's own folder, as in `../other.md`
+    let near = path.clean(within(folder(from), whole)).to_lower()
+    if !target.starts_with("/") && let Some(p) = all.find(|p| without_end(p).to_lower() == near) { return Some(p) }
+    let fits = all.filter(|p| {
+        let low = without_end(p).to_lower()
+        low == whole || low.ends_with("/{whole}")
+    })
+    fits.min_by(|p| (p.split("/").len(), p))
+}
+
+// A note that links to another, and the line it does so on.
+pub struct Mention {
+    pub path: Str,
+    pub line: Int,
+    pub words: Str,
+}
+
+fn line_at(s: Str, at: Int) -> (Int, Str) {
+    let before = s.slice(0, at)
+    let from = match before.last_index_of("\n") {
+        Some(i) => i + 1,
+        None => 0,
+    }
+    let rest = s.slice(from, s.len())
+    (text.count(before, "\n"), rest.slice(0, rest.index_of("\n") ?? rest.len()).trim())
+}
+
+pub fn mentions(self: Vault, p: Str) -> List[Mention] {
+    let by = names(self.notes.map(|n| n.path))
+    let mut out: List[Mention] = []
+    for n in self.notes {
+        if n.path == p { continue }
+        let mut last = -1
+        for l in links(n.text) {
+            if by.resolve(n.path, l.target) == Some(p) {
+                let (line, words) = line_at(n.text, l.from)
+                if line != last { out.push(Mention { path: n.path, line, words }) }
+                last = line
+            }
+        }
+    }
+    out
+}
+
+// What notes become when some of them move: each whose links have to say
+// another name, with its new text. `moved` gives a note's path afterwards.
+pub fn relinked(self: Vault, moved: fn(Str) -> Str) -> List[Note] {
+    let before = names(self.notes.map(|n| n.path))
+    let after = names(self.notes.map(|n| moved(n.path)))
+    let mut out: List[Note] = []
+    for n in self.notes {
+        let own = moved(n.path)
+        let mut s = ""
+        let mut at = 0
+        for l in links(n.text) {
+            let Some(to) = before.resolve(n.path, l.target) else { continue }
+            let now = moved(to)
+            // it still says the right note
+            if after.resolve(own, l.target) == Some(now) { continue }
+            s = s + n.text.slice(at, l.from) + (if l.wiki { shortest(after, own, now) } else { plain_target(own, now) })
+            at = l.to
+        }
+        if at > 0 { out.push(Note { path: n.path, text: s + n.text.slice(at, n.text.len()) }) }
+    }
+    out
+}
+
+// The shortest name that leads to a note.
+pub fn shortest(by: Names, from: Str, to: Str) -> Str {
+    let name = title(to)
+    if by.resolve(from, name) == Some(to) { name } else { without_end(to) }
+}
+
+fn plain_target(from: Str, to: Str) -> Str {
+    let dir = folder(from)
+    let p = if dir == "" { to } else { path.relative(dir, to) ?? to }
+    p.replace(" ", "%20")
+}
+
+// ---------- search ----------
+
+pub struct Found {
+    pub path: Str,
+    // how many times, and the first line with it
+    pub count: Int,
+    pub line: Int,
+    pub words: Str,
+}
+
+// Notes with every word of the question, those with it in their name first.
+pub fn search(self: Vault, question: Str) -> List[Found] {
+    let words = text.words(question.to_lower())
+    if words.is_empty() { return [] }
+    let mut out: List[(Bool, Found)] = []
+    for n in self.notes {
+        let low = n.text.to_lower()
+        let name = n.path.to_lower()
+        if !words.all(|w| low.contains(w) || name.contains(w)) { continue }
+        let count = words.sum_by(|w| text.count(low, w))
+        // the whole question together, or else its first word
+        let at = low.index_of(question.trim().to_lower()) ?? (low.index_of(words[0]) ?? 0)
+        let (line, said) = line_at(n.text, at)
+        let named = words.all(|w| title(name).contains(w))
+        out.push((named, Found { path: n.path, count, line, words: said }))
+    }
+    out.sort_by(|f| (!f.0, -f.1.count, f.1.path)).map(|f| f.1)
+}
+
+// A line without most of its signs, for a list.
+pub fn bare(s: Str) -> Str {
+    let mut out = s
+    for sign in ["**", "`", "[[", "]]", "# ", "- [ ] ", "- [x] ", "> ", "$"] { out = out.replace(sign, "") }
+    out.trim()
+}
+
+// How many words a text has.
+pub fn count_words(s: Str) -> Int { text.words(s).count(|w| w.bytes().any(|b| text.is_alpha(b) || text.is_digit(b) || b >= 128)) }
+
+// Where a heading of this name is, by its line.
+pub fn heading(s: Str, name: Str) -> Option[Int] {
+    let plain = |x: Str| x.to_lower().replace("-", " ").trim()
+    let want = plain(name)
+    let c = blocks.parse(s).chunks.find(|c| match c.block {
+        blocks.Heading(_, t) => plain(bare(t)) == want,
+        _ => false,
+    })
+    c.map(|c| c.line)
+}
+
+fn some() -> Vault {
+    let n = |p: Str, t: Str| Note { path: p, text: t }
+    Vault { notes: [n("a.md", "see [[b]] and [[x/c#Part|C]]"), n("b.md", "back to [a](a.md)\n[[C]]"), n("x/b.md", "`[[a]]` [[b]]"), n("x/c.md", "[up](../a.md)\n```\n[[a]]\n```")], folders: ["x"] }
+}
+
+test "links" {
+    assert_eq(links("[[a|b]] [t](u%20v.md#h) [w](https://x) [[#here]]\n```\n[[no]]\n```\n[[é]]").map(|l| (l.target, l.wiki)), [("a", true), ("u%20v.md", false), ("é", true)])
+    let s = "x\n[[note]]"
+    let [l] = links(s) else { panic("one link") }
+    assert_eq(s.slice(l.from, l.to), "note")
+}
+
+test "where links go" {
+    let by = names(some().notes.map(|n| n.path))
+    assert_eq(by.resolve("a.md", "b"), Some("b.md"))
+    assert_eq(by.resolve("x/c.md", "b"), Some("x/b.md"))
+    assert_eq(by.resolve("a.md", "X/B"), Some("x/b.md"))
+    assert_eq(by.resolve("x/c.md", "../a.md"), Some("a.md"))
+    assert_eq(by.resolve("x/c.md", "/b.md"), Some("b.md"))
+    assert_eq(by.resolve("a.md", "none"), None)
+}
+
+test "what links to a note" {
+    assert_eq(some().mentions("x/c.md").map(|m| (m.path, m.line)), [("a.md", 0), ("b.md", 1)])
+    assert_eq(some().mentions("a.md").map(|m| m.path), ["b.md", "x/b.md", "x/c.md"])
+}
+
+test "links follow a note that moves" {
+    let v = some()
+    let to = |p: Str| if p == "a.md" { "y/first one.md" } else { p }
+    assert_eq(v.relinked(to), [
+        Note { path: "b.md", text: "back to [a](y/first%20one.md)\n[[C]]" },
+        Note { path: "x/b.md", text: "`[[first one]]` [[b]]" },
+        Note { path: "x/c.md", text: "[up](../y/first%20one.md)\n```\n[[a]]\n```" },
+    ])
+    // a path that is no longer right, on both sides
+    assert_eq(v.relinked(|p| if p == "x/c.md" { "c.md" } else { p }).map(|n| n.path), ["a.md", "x/c.md"])
+}
+
+test "search" {
+    let v = Vault { notes: [Note { path: "one.md", text: "Tea and\nmore tea" }, Note { path: "tea.md", text: "cups" }, Note { path: "x.md", text: "none" }], folders: [] }
+    assert_eq(v.search("TEA").map(|f| (f.path, f.count)), [("tea.md", 0), ("one.md", 2)])
+    assert_eq(v.search("more tea").map(|f| (f.path, f.line, f.words)), [("one.md", 1, "more tea")])
+    assert(v.search(" ").is_empty())
+}
+
+test "names" {
+    let mut v = some()
+    assert_eq(v.free("", "a"), "a 2.md")
+    assert_eq(v.free("x", "A"), "x/A.md")
+    v.put("aa.md", "new")
+    assert_eq(v.notes.map(|n| n.path), ["a.md", "aa.md", "b.md", "x/b.md", "x/c.md"])
+    assert_eq(v.text_of("aa.md"), Some("new"))
+    for bad in ["", "../x.md", "/x.md", ".hidden/x.md", "a//b.md", "a[b].md"] { assert(refuse(bad).is_some()) }
+    assert_eq(refuse("work/plan 2.md"), None)
+}
+
+test "reading a folder" (fs: virtual Fs) {
+    for d in ["sub", ".git"] { fs.make_dir(d) ?? panic("no folder") }
+    for f in ["b.md", "sub/a.md", ".git/x.md", "pic.png"] { fs.write(f, "text of {f}") ?? panic("no file") }
+    let v = load(fs) ?? panic("not read")
+    assert_eq(v.notes.map(|n| n.path), ["b.md", "sub/a.md"])
+    assert_eq(v.folders, ["sub"])
+}

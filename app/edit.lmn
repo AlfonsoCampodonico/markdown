@@ -1,0 +1,278 @@
+// What the Format menu, Enter and Tab do to the text being written.
+use text
+
+pub struct Draft {
+    pub text: Str,
+    // what is selected, in bytes
+    pub from: Int,
+    pub to: Int,
+}
+
+fn line_start(s: Str, at: Int) -> Int {
+    match s.slice(0, at).last_index_of("\n") {
+        Some(i) => i + 1,
+        None => 0,
+    }
+}
+
+fn line_end(s: Str, at: Int) -> Int {
+    match s.slice(at, s.len()).index_of("\n") {
+        Some(i) => at + i,
+        None => s.len(),
+    }
+}
+
+// Puts `sign` around what is selected, or takes it away when it is there.
+pub fn around(d: Draft, open: Str, close: Str) -> Draft {
+    let s = d.text
+    // the space at the ends stays out
+    let mut from = d.from
+    let mut to = d.to
+    while from < to && text.is_space(s.bytes().get(from) ?? 0) { from = from + 1 }
+    while to > from && text.is_space(s.bytes().get(to - 1) ?? 0) { to = to - 1 }
+    let (a, b) = (open.len(), close.len())
+    let inner = s.slice(from, to)
+    // `**` is not `*` twice
+    let single = open == "*" && inner.starts_with("**") && !inner.starts_with("***")
+    if inner.len() >= a + b && inner.starts_with(open) && inner.ends_with(close) && !single {
+        let bare = inner.slice(a, inner.len() - b)
+        return Draft { text: s.slice(0, from) + bare + s.slice(to, s.len()), from, to: from + bare.len() }
+    }
+    let outside = s.slice(from - a, from) == open && s.slice(to, to + b) == close && from >= a
+    let two = open == "*" && s.slice(from - 2, from) == "**" && s.slice(from - 3, from) != "***"
+    if outside && !two {
+        return Draft { text: s.slice(0, from - a) + inner + s.slice(to + b, s.len()), from: from - a, to: to - a }
+    }
+    Draft { text: s.slice(0, from) + open + inner + close + s.slice(to, s.len()), from: from + a, to: to + a }
+}
+
+// `[text](url)`, with what is still to be written selected.
+pub fn link(d: Draft) -> Draft {
+    let inner = d.text.slice(d.from, d.to)
+    let web = inner.starts_with("http://") || inner.starts_with("https://")
+    let made = if web { "[]({inner})" } else { "[{inner}]()" }
+    let at = d.from + (if web || inner == "" { 1 } else { made.len() - 1 })
+    Draft { text: d.text.slice(0, d.from) + made + d.text.slice(d.to, d.text.len()), from: at, to: at }
+}
+
+// A fence around the lines selected.
+pub fn fence(d: Draft, sign: Str) -> Draft {
+    let (a, b) = (line_start(d.text, d.from), line_end(d.text, d.to))
+    let inner = d.text.slice(a, b)
+    let at = a + sign.len() + 1
+    Draft { text: d.text.slice(0, a) + sign + "\n" + inner + "\n" + sign + d.text.slice(b, d.text.len()), from: at, to: at + inner.len() }
+}
+
+// ---------- what lines start with ----------
+
+struct Start {
+    // the space before it
+    indent: Str,
+    // `- `, `3. `, `- [ ] `, `> ` or `## `; "" for none
+    sign: Str,
+    rest: Str,
+}
+
+fn start(line: Str) -> Start {
+    let mut n = 0
+    while line.slice(n, n + 1) == " " || line.slice(n, n + 1) == "\t" { n = n + 1 }
+    let indent = line.slice(0, n)
+    let s = line.slice(n, line.len())
+    let mut size = 0
+    for sign in ["- [ ] ", "- [x] ", "- [X] ", "* [ ] ", "* [x] ", "- ", "* ", "+ ", "> ", "# ", "## ", "### ", "#### ", "##### ", "###### "] {
+        if s.starts_with(sign) { size = size.max(sign.len()) }
+    }
+    if size == 0 {
+        let mut digits = 0
+        while text.is_digit(s.bytes().get(digits) ?? 0) { digits = digits + 1 }
+        if digits > 0 && digits < 10 && (s.slice(digits, digits + 2) == ". " || s.slice(digits, digits + 2) == ") ") { size = digits + 2 }
+    }
+    Start { indent, sign: s.slice(0, size), rest: s.slice(size, s.len()) }
+}
+
+fn number(sign: Str) -> Option[Int] {
+    if sign.len() < 3 { None } else { sign.slice(0, sign.len() - 2).parse_int() }
+}
+
+fn is_item(sign: Str) -> Bool { sign != "" && !sign.starts_with("#") && sign != "> " }
+
+// Gives every line selected a start such as `- `, or takes it away when all
+// of them have it. "1. " counts up.
+pub fn starts(d: Draft, sign: Str) -> Draft {
+    let (a, b) = (line_start(d.text, d.from), line_end(d.text, d.to))
+    let lines = d.text.slice(a, b).split("\n")
+    let same = |s: Start| if sign == "1. " { number(s.sign).is_some() } else { s.sign == sign || (sign == "- [ ] " && s.sign == "- [x] ") }
+    let full = lines.filter(|l| l.trim() != "")
+    let all = !full.is_empty() && full.all(|l| same(start(l)))
+    let mut out: List[Str] = []
+    let mut n = 1
+    for l in lines {
+        let s = start(l)
+        // an empty line among others stays so
+        if l.trim() == "" && lines.len() > 1 {
+            out.push(l)
+            continue
+        }
+        let own = if all { "" } else if sign == "1. " { "{n}. " } else { sign }
+        out.push((if sign.starts_with("#") { "" } else { s.indent }) + own + s.rest)
+        n = n + 1
+    }
+    let made = out.join("\n")
+    let text = d.text.slice(0, a) + made + d.text.slice(b, d.text.len())
+    if d.from == d.to {
+        // the caret stays at its letter
+        let at = (d.to + made.len() - (b - a)).max(a)
+        return Draft { text, from: at, to: at }
+    }
+    Draft { text, from: a, to: a + made.len() }
+}
+
+// Moves the lines selected in or out by one step.
+pub fn shift(d: Draft, more: Bool) -> Draft {
+    let (a, b) = (line_start(d.text, d.from), line_end(d.text, d.to))
+    let made = d.text.slice(a, b).split("\n").map(|l| {
+        // under a number the text starts further in
+        let step = if number(start(l).sign).is_some() { "   " } else { "  " }
+        if more {
+            step + l
+        } else if l.starts_with("\t") {
+            l.slice(1, l.len())
+        } else if l.starts_with(step) {
+            l.slice(step.len(), l.len())
+        } else if l.starts_with("  ") {
+            l.slice(2, l.len())
+        } else {
+            l
+        }
+    }).join("\n")
+    let text = d.text.slice(0, a) + made + d.text.slice(b, d.text.len())
+    if d.from == d.to {
+        let at = (d.to + made.len() - (b - a)).max(a)
+        return Draft { text, from: at, to: at }
+    }
+    Draft { text, from: a, to: a + made.len() }
+}
+
+// What the user just did, finished: Enter in a list begins the next item,
+// and in an empty one ends the list; Tab moves the item in.
+pub fn typed(had: Draft, d: Draft) -> Draft {
+    if d.from != d.to || had.from != had.to || d.text.len() != had.text.len() + 1 || d.to != had.to + 1 { return d }
+    let key = d.text.slice(d.to - 1, d.to)
+    if key != "\n" && key != "\t" { return d }
+    if d.text.slice(0, d.to - 1) != had.text.slice(0, had.to) { return d }
+    let a = line_start(had.text, had.to)
+    let s = start(had.text.slice(a, line_end(had.text, had.to)))
+    let text_at = a + s.indent.len() + s.sign.len()
+    if key == "\t" {
+        return if is_item(s.sign) { shift(had, true) } else { d }
+    }
+    if !(is_item(s.sign) || s.sign == "> ") || had.to < text_at { return d }
+    if s.rest.trim() == "" {
+        let text = had.text.slice(0, a) + had.text.slice(line_end(had.text, had.to), had.text.len())
+        return Draft { text, from: a, to: a }
+    }
+    let next = match number(s.sign) {
+        Some(n) => "{n + 1}" + s.sign.slice(s.sign.len() - 2, s.sign.len()),
+        None => s.sign.replace("[x]", "[ ]").replace("[X]", "[ ]"),
+    }
+    let more = s.indent + next
+    Draft { text: d.text.slice(0, d.to) + more + d.text.slice(d.to, d.text.len()), from: d.to + more.len(), to: d.to + more.len() }
+}
+
+// Ticks the box on a line, or takes the tick away.
+pub fn tick(s: Str, line: Int) -> Str {
+    let mut lines = s.split("\n")
+    let Some(l) = lines.get(line) else { return s }
+    let open = l.index_of("[ ]")
+    let done = match l.index_of("[x]") {
+        Some(i) => Some(i),
+        None => l.index_of("[X]"),
+    }
+    let (at, now) = match (open, done) {
+        (Some(i), Some(j)) => if i < j { (i, "[x]") } else { (j, "[ ]") },
+        (Some(i), None) => (i, "[x]"),
+        (None, Some(j)) => (j, "[ ]"),
+        (None, None) => { return s },
+    }
+    lines[line] = l.slice(0, at) + now + l.slice(at + 3, l.len())
+    lines.join("\n")
+}
+
+// Where a caret goes when another program changed the text around it.
+pub fn follow(had: Str, now: Str, at: Int) -> Int {
+    let (a, b) = (had.bytes(), now.bytes())
+    let mut head = 0
+    while head < a.len() && head < b.len() && a[head] == b[head] { head = head + 1 }
+    if at <= head { return at }
+    let mut tail = 0
+    while tail < a.len() - head && tail < b.len() - head && a[a.len() - 1 - tail] == b[b.len() - 1 - tail] { tail = tail + 1 }
+    let mut to = if at >= a.len() - tail { at + b.len() - a.len() } else { b.len() - tail }
+    // not in the middle of a letter
+    while to > 0 && to < b.len() && b[to] >= 128 && b[to] < 192 { to = to - 1 }
+    to
+}
+
+// A text with its selection between `|`.
+fn marked(s: Str) -> Draft {
+    match s.split("|") {
+        [a, b] => Draft { text: a + b, from: a.len(), to: a.len() },
+        [a, b, c] => Draft { text: a + b + c, from: a.len(), to: a.len() + b.len() },
+        _ => panic(s),
+    }
+}
+
+fn shown(d: Draft) -> Str {
+    let (a, b, c) = (d.text.slice(0, d.from), d.text.slice(d.from, d.to), d.text.slice(d.to, d.text.len()))
+    if d.from == d.to { "{a}|{c}" } else { "{a}|{b}|{c}" }
+}
+
+test "signs around words" {
+    let bold = |s: Str| shown(around(marked(s), "**", "**"))
+    assert_eq(bold("a |b| c"), "a **|b|** c")
+    assert_eq(bold("a **|b|** c"), "a |b| c")
+    assert_eq(bold("a |**b**| c"), "a |b| c")
+    assert_eq(bold("a |b |c"), "a **|b|** c")
+    assert_eq(bold("|"), "**|**")
+    let slanted = |s: Str| shown(around(marked(s), "*", "*"))
+    assert_eq(slanted("**|b|**"), "***|b|***")
+    assert_eq(slanted("***|b|***"), "**|b|**")
+    assert_eq(slanted("*|b|*"), "|b|")
+    assert_eq(shown(link(marked("|a|"))), "[a](|)")
+    assert_eq(shown(link(marked("|https://a.b|"))), "[|](https://a.b)")
+    assert_eq(shown(fence(marked("x\n|y|\nz"), "```")), "x\n```\n|y|\n```\nz")
+}
+
+test "what lines start with" {
+    assert_eq(shown(starts(marked("a|b"), "- ")), "- a|b")
+    assert_eq(shown(starts(marked("- a|b"), "- ")), "a|b")
+    assert_eq(shown(starts(marked("|a\n\n- b|"), "1. ")), "|1. a\n\n2. b|")
+    assert_eq(shown(starts(marked("# a|"), "## ")), "## a|")
+    assert_eq(shown(starts(marked("|"), "- [ ] ")), "- [ ] |")
+    assert_eq(shown(shift(marked("1. a|"), true)), "   1. a|")
+    assert_eq(shown(shift(marked("|  - a\n- b|"), false)), "|- a\n- b|")
+}
+
+test "Enter and Tab in a list" {
+    let key = |s: Str, k: Str| {
+        let had = marked(s)
+        let now = Draft { text: had.text.slice(0, had.to) + k + had.text.slice(had.to, had.text.len()), from: had.to + 1, to: had.to + 1 }
+        shown(typed(had, now))
+    }
+    assert_eq(key("- a|", "\n"), "- a\n- |")
+    assert_eq(key("  9. a|b", "\n"), "  9. a\n  10. |b")
+    assert_eq(key("- [x] a|", "\n"), "- [x] a\n- [ ] |")
+    assert_eq(key("- a\n- |", "\n"), "- a\n|")
+    assert_eq(key("# a|", "\n"), "# a\n|")
+    assert_eq(key("|- a", "\n"), "\n|- a")
+    assert_eq(key("- a|", "\t"), "  - a|")
+    assert_eq(key("a|", "\t"), "a\t|")
+}
+
+test "boxes, and a caret in a text that changed" {
+    assert_eq(tick("a\n- [ ] b [x]", 1), "a\n- [x] b [x]")
+    assert_eq(tick("- [X] b", 0), "- [ ] b")
+    assert_eq(tick("a", 3), "a")
+    assert_eq(follow("one two", "one 2 two", 7), 9)
+    assert_eq(follow("one two", "one 2 two", 2), 2)
+    assert_eq(follow("abcd", "ab", 3), 2)
+}

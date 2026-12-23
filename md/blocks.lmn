@@ -1,0 +1,600 @@
+// Markdown's blocks: headings, paragraphs, lists, tables and the rest.
+//
+// `chunks` cuts a text into its top-level blocks. Each keeps the lines it was
+// read from, so a page only lays out again the ones that changed. The text
+// inside a block stays as written; md/inline.lmn reads it.
+use text
+
+pub enum Block {
+    // how deep, 1 to 6, and its text
+    Heading(Int, Str),
+    Para(Str),
+    // its language and its text
+    Fenced(Str, Str),
+    // LaTeX on lines of its own
+    Formula(Str),
+    Quote(List[Block]),
+    // `[!note] title` at the top of a quote: the kind, the title and the rest
+    Callout(Str, Str, List[Block]),
+    // the first number, for a numbered list, and the items
+    Items(Option[Int], List[Item]),
+    Table(Grid),
+    Rule,
+    // the properties at the top of a note
+    Front(List[(Str, Str)]),
+}
+
+pub struct Item {
+    // for an item with a box to tick: whether it is ticked
+    pub done: Option[Bool],
+    // its line, counted from its chunk's first
+    pub line: Int,
+    pub blocks: List[Block],
+}
+
+pub enum Side {
+    Left,
+    Middle,
+    Right,
+}
+
+pub struct Grid {
+    pub sides: List[Side],
+    pub head: List[Str],
+    pub rows: List[List[Str]],
+}
+
+pub struct Chunk {
+    // its first line and the one after its last, counted from 0
+    pub line: Int,
+    pub end: Int,
+    pub source: Str,
+    pub block: Block,
+}
+
+pub struct Doc {
+    pub chunks: List[Chunk],
+    // where `[text][label]` goes, by the label in small letters
+    pub refs: Map[Str, Str],
+}
+
+// ---------- lines ----------
+
+fn is_blank(s: Str) -> Bool { s.trim() == "" }
+
+// How many spaces a line starts with, a tab going to the next fourth place.
+fn indent(s: Str) -> Int {
+    let mut n = 0
+    for c in s.bytes() {
+        if c == 32 {
+            n = n + 1
+        } else if c == 9 {
+            n = n + 4 - n % 4
+        } else {
+            return n
+        }
+    }
+    n
+}
+
+// The line without its first `n` places of space.
+fn dedent(s: Str, n: Int) -> Str {
+    let mut at = 0
+    let mut i = 0
+    let b = s.bytes()
+    while i < b.len() && at < n {
+        if b[i] == 32 {
+            at = at + 1
+        } else if b[i] == 9 {
+            at = at + 4 - at % 4
+        } else {
+            break
+        }
+        i = i + 1
+    }
+    text.repeat(" ", (at - n).max(0)) + s.slice(i, s.len())
+}
+
+fn run_of(s: Str, c: Str) -> Int {
+    let mut n = 0
+    while s.slice(n, n + 1) == c { n = n + 1 }
+    n
+}
+
+// A heading's depth and text.
+fn heading(line: Str) -> Option[(Int, Str)] {
+    if indent(line) > 3 { return None }
+    let s = line.trim()
+    let n = run_of(s, "#")
+    if n == 0 || n > 6 { return None }
+    let rest = s.slice(n, s.len())
+    if rest != "" && !rest.starts_with(" ") && !rest.starts_with("\t") { return None }
+    let mut t = rest.trim()
+    // `## Title ##`
+    let mut e = t.len()
+    while e > 0 && t.slice(e - 1, e) == "#" { e = e - 1 }
+    if e == 0 {
+        t = ""
+    } else if e < t.len() && t.slice(e - 1, e) == " " {
+        t = t.slice(0, e).trim()
+    }
+    Some((n, t))
+}
+
+fn is_rule(line: Str) -> Bool {
+    if indent(line) > 3 { return false }
+    let s = line.replace(" ", "").replace("\t", "").trim()
+    if s.len() < 3 { return false }
+    let c = s.slice(0, 1)
+    (c == "-" || c == "*" || c == "_") && run_of(s, c) == s.len()
+}
+
+struct Fence {
+    mark: Str,
+    size: Int,
+    indent: Int,
+    info: Str,
+}
+
+fn fence(line: Str) -> Option[Fence] {
+    let n = indent(line)
+    if n > 3 { return None }
+    let s = line.trim()
+    let mark = s.slice(0, 1)
+    if mark != "`" && mark != "~" { return None }
+    let size = run_of(s, mark)
+    if size < 3 { return None }
+    let info = s.slice(size, s.len()).trim()
+    if mark == "`" && info.contains("`") { return None }
+    Some(Fence { mark, size, indent: n, info })
+}
+
+fn closes(line: Str, f: Fence) -> Bool {
+    let s = line.trim()
+    indent(line) < 4 && run_of(s, f.mark) == s.len() && s.len() >= f.size
+}
+
+struct Mark {
+    // the list's kind: its sign, or the one after its number
+    kind: Str,
+    number: Option[Int],
+    // where the item's text begins
+    at: Int,
+    rest: Str,
+}
+
+fn mark(line: Str) -> Option[Mark] {
+    let n = indent(line)
+    if n > 3 || is_rule(line) { return None }
+    let s = dedent(line, n)
+    let mut digits = 0
+    while digits < 10 && text.is_digit(s.bytes().get(digits) ?? 0) { digits = digits + 1 }
+    let sign = s.slice(digits, digits + 1)
+    let number = if digits == 0 {
+        if sign != "-" && sign != "*" && sign != "+" { return None }
+        None
+    } else {
+        if digits > 9 || (sign != "." && sign != ")") { return None }
+        s.slice(0, digits).parse_int()
+    }
+    let wide = digits + 1
+    let after = s.slice(wide, s.len())
+    if is_blank(after) { return Some(Mark { kind: sign, number, at: n + wide + 1, rest: "" }) }
+    let gap = indent(after)
+    if gap == 0 { return None }
+    // five spaces and more are one, and code
+    let gap = if gap > 4 { 1 } else { gap }
+    Some(Mark { kind: sign, number, at: n + wide + gap, rest: dedent(after, gap) })
+}
+
+// The cells of a table's line.
+fn cells(line: Str) -> List[Str] {
+    let mut s = line.trim()
+    if s.starts_with("|") { s = s.slice(1, s.len()) }
+    if s.ends_with("|") && !s.ends_with("\\|") { s = s.slice(0, s.len() - 1) }
+    let b = s.bytes()
+    let mut out: List[Str] = []
+    let mut from = 0
+    let mut i = 0
+    let mut code = false
+    // `[[Note|shown]]` keeps its bar
+    let mut link = false
+    while i < b.len() {
+        if b[i] == 92 {
+            i = i + 1
+        } else if b[i] == 96 {
+            code = !code
+        } else if s.slice(i, i + 2) == "[[" {
+            link = s.slice(i, s.len()).contains("]]")
+        } else if s.slice(i, i + 2) == "]]" {
+            link = false
+        } else if b[i] == 124 && !code && !link {
+            out.push(s.slice(from, i).trim().replace("\\|", "|"))
+            from = i + 1
+        }
+        i = i + 1
+    }
+    out.push(s.slice(from, s.len()).trim().replace("\\|", "|"))
+    out
+}
+
+// The sides a table's second line gives its columns.
+fn sides(line: Str) -> Option[List[Side]] {
+    if !line.contains("-") || !(line.contains("|") || line.contains(":")) { return None }
+    let mut out: List[Side] = []
+    for c in cells(line) {
+        let left = c.starts_with(":")
+        let right = c.ends_with(":") && c.len() > 1
+        let dashes = c.slice(if left { 1 } else { 0 }, c.len() - (if right { 1 } else { 0 }))
+        if dashes == "" || run_of(dashes, "-") != dashes.len() { return None }
+        out.push(match (left, right) {
+            (true, true) => Middle,
+            (false, true) => Right,
+            _ => Left,
+        })
+    }
+    Some(out)
+}
+
+fn formula_start(line: Str) -> Option[Str] {
+    if indent(line) > 3 { return None }
+    let s = line.trim()
+    if s.starts_with("$$") { return Some("$$") }
+    if s.starts_with("\\[") { return Some("\\]") }
+    if s.starts_with("\\begin\{") { return Some("\\end\{" + environment(s) + "}") }
+    None
+}
+
+fn environment(s: Str) -> Str {
+    let name = s.slice(7, s.len())
+    name.slice(0, name.index_of("}") ?? name.len())
+}
+
+// Whether a line ends the paragraph before it.
+fn interrupts(line: Str) -> Bool {
+    if is_blank(line) || heading(line).is_some() || is_rule(line) || fence(line).is_some() { return true }
+    if indent(line) < 4 && line.trim().starts_with(">") { return true }
+    if formula_start(line).is_some() { return true }
+    match mark(line) {
+        Some(m) => m.rest != "" && (m.number ?? 1) == 1,
+        None => false,
+    }
+}
+
+// ---------- blocks ----------
+
+struct Read {
+    block: Option[Block],
+    // the line after it
+    end: Int,
+}
+
+// The block that starts at line `i`, which is not blank. `base` is how far
+// the lines are from their chunk's first.
+fn read(lines: List[Str], i: Int, base: Int, mut refs: Map[Str, Str]) -> Read {
+    let line = lines[i]
+    if let Some((n, t)) = heading(line) { return Read { block: Some(Heading(n, t)), end: i + 1 } }
+    if is_rule(line) { return Read { block: Some(Rule), end: i + 1 } }
+    if let Some(f) = fence(line) { return fenced(lines, i, f) }
+    if let Some(close) = formula_start(line) && let Some(r) = formula(lines, i, close) { return r }
+    if indent(line) >= 4 { return indented(lines, i) }
+    if line.trim().starts_with(">") { return quote(lines, i, base, mut refs) }
+    if let Some(m) = mark(line) { return items(lines, i, m, base, mut refs) }
+    if line.trim().starts_with("<!--") {
+        let mut e = i
+        while e < lines.len() && !lines[e].contains("-->") { e = e + 1 }
+        if e < lines.len() && lines[e].trim().ends_with("-->") { return Read { block: None, end: e + 1 } }
+    }
+    if let Some((label, url)) = definition(line) {
+        if !refs.contains(label) { refs[label] = url }
+        return Read { block: None, end: i + 1 }
+    }
+    if i + 1 < lines.len() && line.contains("|") && let Some(at) = sides(lines[i + 1]) {
+        let head = cells(line)
+        if head.len() == at.len() { return table(lines, i, head, at) }
+    }
+    paragraph(lines, i)
+}
+
+fn fenced(lines: List[Str], i: Int, f: Fence) -> Read {
+    let mut code: List[Str] = []
+    let mut e = i + 1
+    while e < lines.len() && !closes(lines[e], f) {
+        code.push(dedent(lines[e], f.indent.min(indent(lines[e]))))
+        e = e + 1
+    }
+    let lang = f.info.slice(0, f.info.index_of(" ") ?? f.info.len())
+    let body = code.join("\n")
+    let block = if lang == "math" { Formula(body) } else { Fenced(lang, body) }
+    Read { block: Some(block), end: (e + 1).min(lines.len()) }
+}
+
+fn formula(lines: List[Str], i: Int, close: Str) -> Option[Read] {
+    let first = lines[i].trim()
+    let own = close.starts_with("\\end")
+    let open = if own { 0 } else { 2 }
+    let mut body: List[Str] = []
+    let mut e = i
+    let mut line = first.slice(open, first.len())
+    while true {
+        if let Some(at) = line.index_of(close) {
+            // text after it makes the line a paragraph
+            if !is_blank(line.slice(at + close.len(), line.len())) { return None }
+            body.push(line.slice(0, if own { at + close.len() } else { at }))
+            return Some(Read { block: Some(Formula(body.join("\n").trim())), end: e + 1 })
+        }
+        body.push(line)
+        e = e + 1
+        // nothing closes it: it is text
+        if e >= lines.len() || (is_blank(lines[e]) && own) { return None }
+        line = lines[e]
+    }
+    None
+}
+
+fn indented(lines: List[Str], i: Int) -> Read {
+    let mut code: List[Str] = []
+    let mut e = i
+    let mut last = i
+    while e < lines.len() && (indent(lines[e]) >= 4 || is_blank(lines[e])) {
+        code.push(dedent(lines[e], 4))
+        if !is_blank(lines[e]) { last = e }
+        e = e + 1
+    }
+    Read { block: Some(Fenced("", code.take(last - i + 1).join("\n"))), end: last + 1 }
+}
+
+fn quote(lines: List[Str], i: Int, base: Int, mut refs: Map[Str, Str]) -> Read {
+    let mut inner: List[Str] = []
+    let mut e = i
+    while e < lines.len() {
+        let s = lines[e]
+        if indent(s) < 4 && s.trim().starts_with(">") {
+            let rest = s.slice((s.index_of(">") ?? 0) + 1, s.len())
+            inner.push(if rest.starts_with(" ") { rest.slice(1, rest.len()) } else { rest })
+        } else if !interrupts(s) && !is_blank(inner.last() ?? "") {
+            // a paragraph may go on without the sign
+            inner.push(s.trim())
+        } else {
+            break
+        }
+        e = e + 1
+    }
+    let top = inner[0].trim()
+    if top.starts_with("[!") && let Some(at) = top.index_of("]") && at > 2 {
+        let mut rest = top.slice(at + 1, top.len())
+        // `[!note]-` folds in Obsidian
+        if rest.starts_with("-") || rest.starts_with("+") { rest = rest.slice(1, rest.len()) }
+        return Read { block: Some(Callout(top.slice(2, at).to_lower(), rest.trim(), all(inner.skip(1), base + i + 1, mut refs))), end: e }
+    }
+    Read { block: Some(Quote(all(inner, base + i, mut refs))), end: e }
+}
+
+fn items(lines: List[Str], i: Int, first: Mark, base: Int, mut refs: Map[Str, Str]) -> Read {
+    let mut out: List[Item] = []
+    let mut e = i
+    let mut m = first
+    while true {
+        let start = e
+        let mut inner = [m.rest]
+        e = e + 1
+        while e < lines.len() {
+            let s = lines[e]
+            if is_blank(s) {
+                // it goes on after blank lines when what follows is under it
+                let mut next = e
+                while next < lines.len() && is_blank(lines[next]) { next = next + 1 }
+                if next == lines.len() || indent(lines[next]) < m.at || (m.rest == "" && inner.len() == 1) { break }
+                inner.push("")
+            } else if indent(s) >= m.at {
+                inner.push(dedent(s, m.at))
+            } else if !interrupts(s) && mark(s).is_none() && !is_blank(inner.last() ?? "") {
+                inner.push(s.trim())
+            } else {
+                break
+            }
+            e = e + 1
+        }
+        let mut done: Option[Bool] = None
+        let box = inner[0].slice(0, 4)
+        if box == "[ ] " || inner[0] == "[ ]" { done = Some(false) }
+        if box == "[x] " || box == "[X] " { done = Some(true) }
+        if done.is_some() { inner[0] = inner[0].slice(4, inner[0].len()) }
+        out.push(Item { done, line: base + start, blocks: all(inner, base + start, mut refs) })
+        // the next item, perhaps after blank lines
+        let mut next = e
+        while next < lines.len() && is_blank(lines[next]) { next = next + 1 }
+        if next == lines.len() { break }
+        match mark(lines[next]) {
+            Some(more) if more.kind == m.kind && more.number.is_some() == m.number.is_some() => {
+                m = more
+                e = next
+            },
+            _ => { break },
+        }
+    }
+    Read { block: Some(Items(first.number, out)), end: e }
+}
+
+fn table(lines: List[Str], i: Int, head: List[Str], at: List[Side]) -> Read {
+    let mut rows: List[List[Str]] = []
+    let mut e = i + 2
+    while e < lines.len() && !interrupts(lines[e]) {
+        let mut row = cells(lines[e]).take(head.len())
+        while row.len() < head.len() { row.push("") }
+        rows.push(row)
+        e = e + 1
+    }
+    Read { block: Some(Table(Grid { sides: at, head, rows })), end: e }
+}
+
+fn paragraph(lines: List[Str], i: Int) -> Read {
+    let mut own = [start_of(lines[i])]
+    let mut e = i + 1
+    while e < lines.len() {
+        let s = lines[e]
+        let t = s.trim()
+        if indent(s) < 4 && t != "" {
+            if run_of(t, "=") == t.len() { return Read { block: Some(Heading(1, own.join(" ").trim())), end: e + 1 } }
+            if run_of(t, "-") == t.len() { return Read { block: Some(Heading(2, own.join(" ").trim())), end: e + 1 } }
+        }
+        if interrupts(s) { break }
+        own.push(start_of(s))
+        e = e + 1
+    }
+    Read { block: Some(Para(own.join("\n"))), end: e }
+}
+
+// A line without the space it starts with. What it ends with may matter.
+fn start_of(s: Str) -> Str { dedent(s, indent(s)) }
+
+// `[label]: url "title"`
+fn definition(line: Str) -> Option[(Str, Str)] {
+    let s = line.trim()
+    if indent(line) > 3 || !s.starts_with("[") || s.starts_with("[^") { return None }
+    let at = s.index_of("]:")?
+    let label = s.slice(1, at).trim()
+    let rest = s.slice(at + 2, s.len()).trim()
+    if label == "" || rest == "" || label.contains("[") || label.contains("]") { return None }
+    let url = rest.slice(0, rest.index_of(" ") ?? rest.len())
+    let title = rest.slice(url.len(), rest.len()).trim()
+    if title != "" && !title.starts_with("\"") && !title.starts_with("'") && !title.starts_with("(") { return None }
+    let url = if url.starts_with("<") && url.ends_with(">") { url.slice(1, url.len() - 1) } else { url }
+    Some((label.to_lower(), url))
+}
+
+// Every block of the lines.
+fn all(lines: List[Str], base: Int, mut refs: Map[Str, Str]) -> List[Block] {
+    let mut out: List[Block] = []
+    let mut i = 0
+    while i < lines.len() {
+        if is_blank(lines[i]) {
+            i = i + 1
+            continue
+        }
+        let r = read(lines, i, base, mut refs)
+        if let Some(b) = r.block { out.push(b) }
+        i = r.end
+    }
+    out
+}
+
+// The properties between `---` lines at the top of a note, and the line
+// after them.
+fn front(lines: List[Str]) -> Option[(List[(Str, Str)], Int)] {
+    if (lines.first() ?? "").trim() != "---" { return None }
+    let mut out: List[(Str, Str)] = []
+    for i in 1..<lines.len() {
+        let s = lines[i]
+        if s.trim() == "---" || s.trim() == "..." { return Some((out, i + 1)) }
+        if let Some(at) = s.index_of(":") && indent(s) == 0 && !s.starts_with("-") && !s.starts_with("#") {
+            out.push((s.slice(0, at).trim(), unquoted(s.slice(at + 1, s.len()).trim())))
+        } else if s.trim().starts_with("- ") && let Some((key, v)) = out.pop() {
+            // a list goes on one line
+            let t = s.trim()
+            let one = unquoted(t.slice(2, t.len()).trim())
+            out.push((key, if v == "" { one } else { "{v}, {one}" }))
+        } else if !is_blank(s) && !s.starts_with("#") && indent(s) == 0 {
+            // not properties
+            return None
+        }
+    }
+    None
+}
+
+fn unquoted(s: Str) -> Str {
+    let q = s.slice(0, 1)
+    if s.len() > 1 && (q == "\"" || q == "'") && s.ends_with(q) { return s.slice(1, s.len() - 1) }
+    if q == "[" && s.ends_with("]") { return s.slice(1, s.len() - 1).trim() }
+    s
+}
+
+pub fn parse(source: Str) -> Doc {
+    let lines = source.replace("\r\n", "\n").split("\n")
+    let mut out: List[Chunk] = []
+    let mut refs: Map[Str, Str] = map()
+    let mut i = 0
+    if let Some((fields, end)) = front(lines) {
+        if !fields.is_empty() { out.push(Chunk { line: 0, end, source: lines.take(end).join("\n"), block: Front(fields) }) }
+        i = end
+    }
+    while i < lines.len() {
+        if is_blank(lines[i]) {
+            i = i + 1
+            continue
+        }
+        // lines count from the chunk's own first
+        let r = read(lines, i, -i, mut refs)
+        if let Some(b) = r.block {
+            let mut own: List[Str] = []
+            for k in i..<r.end { own.push(lines[k]) }
+            out.push(Chunk { line: i, end: r.end, source: own.join("\n"), block: b })
+        }
+        i = r.end
+    }
+    Doc { chunks: out, refs }
+}
+
+fn only(source: Str) -> Block {
+    match parse(source).chunks {
+        [one] => one.block,
+        many => panic("{many}"),
+    }
+}
+
+fn kinds(source: Str) -> List[Block] { parse(source).chunks.map(|c| c.block) }
+
+test "headings and paragraphs" {
+    assert_eq(kinds("# One #\ntext\nmore\n\nTwo\n---\n####### no"), [Heading(1, "One"), Para("text\nmore"), Heading(2, "Two"), Para("####### no")])
+    assert_eq(only("#tag"), Para("#tag"))
+    assert_eq(kinds("a\n***\nb"), [Para("a"), Rule, Para("b")])
+}
+
+test "code" {
+    assert_eq(only("```sh now\nls\n\n  x\n```"), Fenced("sh", "ls\n\n  x"))
+    assert_eq(only("~~~\nopen"), Fenced("", "open"))
+    assert_eq(kinds("    a\n\n      b\n\nc"), [Fenced("", "a\n\n  b"), Para("c")])
+}
+
+test "lists" {
+    let plain = |s: Str, line: Int| Item { done: None, line, blocks: [Para(s)] }
+    assert_eq(only("- a\n- b"), Items(None, [plain("a", 0), plain("b", 1)]))
+    assert_eq(only("3. a\n4. b"), Items(Some(3), [plain("a", 0), plain("b", 1)]))
+    assert_eq(only("- a\n\n  more\n- [x] b"), Items(None, [Item { done: None, line: 0, blocks: [Para("a"), Para("more")] }, Item { done: Some(true), line: 3, blocks: [Para("b")] }]))
+    assert_eq(kinds("- a\n* b"), [Items(None, [plain("a", 0)]), Items(None, [plain("b", 0)])])
+    assert_eq(only("- a\n  - [ ] b\nlazy"), Items(None, [Item { done: None, line: 0, blocks: [Para("a"), Items(None, [Item { done: Some(false), line: 1, blocks: [Para("b\nlazy")] }])] }]))
+    assert_eq(kinds("- a\n\ntext"), [Items(None, [plain("a", 0)]), Para("text")])
+}
+
+test "lines of items count from the chunk" {
+    let doc = parse("intro\n\n> - [ ] a\n> - [ ] b\n")
+    assert_eq((doc.chunks[1].line, doc.chunks[1].end), (2, 4))
+    let Quote([Items(_, [_, second])]) = doc.chunks[1].block else { panic("not a list") }
+    assert_eq(second.line, 1)
+}
+
+test "quotes and callouts" {
+    assert_eq(only("> a\nb\n>\n> c"), Quote([Para("a\nb"), Para("c")]))
+    assert_eq(only("> [!Tip]- Look\n> here"), Callout("tip", "Look", [Para("here")]))
+}
+
+test "tables" {
+    assert_eq(only("| a | b |\n|:-:|--:|\n| 1 | [[x|y]] |\n| `|` |"), Table(Grid { sides: [Middle, Right], head: ["a", "b"], rows: [["1", "[[x|y]]"], ["`|`", ""]] }))
+    assert_eq(only("a | b\nc"), Para("a | b\nc"))
+}
+
+test "formulas" {
+    assert_eq(only("$$\nx^2\n$$"), Formula("x^2"))
+    assert_eq(only("$$x$$"), Formula("x"))
+    assert_eq(only("\\[ a\nb \\]"), Formula("a\nb"))
+    assert_eq(only("\\begin\{align}\na\n\\end\{align}"), Formula("\\begin\{align}\na\n\\end\{align}"))
+    assert_eq(only("$$x$$ and"), Para("$$x$$ and"))
+    assert_eq(only("```math\nx\n```"), Formula("x"))
+}
+
+test "properties, definitions and comments" {
+    assert_eq(only("---\ntitle: \"A\"\ntags:\n  - x\n  - y\n---\n"), Front([("title", "A"), ("tags", "x, y")]))
+    let doc = parse("[Site]: <https://a.b> \"T\"\n\n<!-- hidden\nmore -->\nseen")
+    assert_eq(doc.refs, map([("site", "https://a.b")]))
+    assert_eq(doc.chunks.map(|c| c.block), [Para("seen")])
+}

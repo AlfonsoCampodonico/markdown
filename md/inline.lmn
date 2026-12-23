@@ -1,0 +1,537 @@
+// The text inside Markdown's blocks: emphasis, code, links, LaTeX.
+use text
+
+pub enum Span {
+    Plain(Str),
+    Strong(List[Span]),
+    Slanted(List[Span]),
+    Struck(List[Span]),
+    Marked(List[Span]),
+    Code(Str),
+    // LaTeX
+    Formula(Str),
+    // where it goes, and what it shows
+    Link(Str, List[Span]),
+    // `[[note#heading|shown]]`
+    Wiki(Str, Str, Str),
+    // `![[note]]` or a picture: where it is, and what it shows
+    Picture(Str, Str),
+    // without its `#`
+    Tag(Str),
+    // a line's end that is kept
+    Break,
+}
+
+// What is left to pair up of emphasis.
+enum Piece {
+    Whole(Span),
+    // the sign, how many of it, and whether it can open and close
+    Signs(Str, Int, Bool, Bool),
+}
+
+fn is_punctuation(c: Int) -> Bool { (c >= 33 && c <= 47) || (c >= 58 && c <= 64) || (c >= 91 && c <= 96) || (c >= 123 && c <= 126) }
+
+fn is_word(c: Int) -> Bool { text.is_alpha(c) || text.is_digit(c) || c >= 128 }
+
+struct Reader {
+    s: Str,
+    b: List[Int],
+    refs: Map[Str, Str],
+    out: List[Piece],
+    // text not put in `out` yet
+    held: Str,
+}
+
+fn at(self: Reader, i: Int) -> Int { self.b.get(i) ?? 32 }
+
+fn has(self: Reader, i: Int, what: Str) -> Bool { self.s.slice(i, i + what.len()) == what }
+
+// Where `what` is next, from `i` on.
+fn find(self: Reader, i: Int, what: Str) -> Option[Int] { self.s.slice(i, self.s.len()).index_of(what).map(|n| n + i) }
+
+fn settle(mut self: Reader) {
+    if self.held != "" {
+        self.out.push(Whole(Plain(self.held)))
+        self.held = ""
+    }
+}
+
+fn put(mut self: Reader, s: Span) {
+    self.settle()
+    self.out.push(Whole(s))
+}
+
+pub fn parse(s: Str, refs: Map[Str, Str]) -> List[Span] {
+    let mut r = Reader { s, b: s.bytes(), refs, out: [], held: "" }
+    let mut i = 0
+    while i < r.b.len() {
+        i = r.next(i)
+    }
+    r.settle()
+    paired(r.out)
+}
+
+// Reads what starts at `i`, and gives where it ends.
+fn next(mut self: Reader, i: Int) -> Int {
+    let c = self.b[i]
+    let taken = match c {
+        92 => self.escape(i),
+        96 => self.code(i),
+        36 => self.formula(i),
+        33 => self.picture(i),
+        91 => self.link(i),
+        60 => self.angle(i),
+        38 => self.entity(i),
+        35 => self.tag(i),
+        10 => self.line_end(i),
+        42 | 95 | 126 | 61 => self.signs(i),
+        104 => self.address(i),
+        _ => None,
+    }
+    match taken {
+        Some(end) => end,
+        None => {
+            // the rest of the plain text at once
+            let mut e = i + 1
+            while e < self.b.len() && !is_punctuation(self.b[e]) && self.b[e] != 10 && !(self.b[e] == 104 && self.has(e, "http")) { e = e + 1 }
+            self.held = self.held + self.s.slice(i, e)
+            e
+        },
+    }
+}
+
+fn escape(mut self: Reader, i: Int) -> Option[Int] {
+    if self.has(i, "\\(") && let Some(e) = self.find(i + 2, "\\)") {
+        self.put(Formula(self.s.slice(i + 2, e).trim()))
+        return Some(e + 2)
+    }
+    if self.at(i + 1) == 10 && i + 1 < self.b.len() {
+        self.put(Break)
+        return Some(i + 2)
+    }
+    if !is_punctuation(self.at(i + 1)) { return None }
+    self.held = self.held + self.s.slice(i + 1, i + 2)
+    Some(i + 2)
+}
+
+fn run(self: Reader, i: Int) -> Int {
+    let mut e = i
+    while e < self.b.len() && self.b[e] == self.b[i] { e = e + 1 }
+    e - i
+}
+
+// The place after the code that starts at `i`, and the code.
+fn code_at(self: Reader, i: Int) -> Option[(Int, Str)] {
+    let n = self.run(i)
+    let mut e = i + n
+    while e < self.b.len() {
+        if self.b[e] != 96 {
+            e = e + 1
+            continue
+        }
+        let m = self.run(e)
+        if m == n {
+            let inner = self.s.slice(i + n, e).replace("\n", " ")
+            let both = inner.starts_with(" ") && inner.ends_with(" ") && inner.trim() != ""
+            return Some((e + m, if both { inner.slice(1, inner.len() - 1) } else { inner }))
+        }
+        e = e + m
+    }
+    None
+}
+
+fn code(mut self: Reader, i: Int) -> Option[Int] {
+    match self.code_at(i) {
+        Some((e, inner)) => {
+            self.put(Code(inner))
+            Some(e)
+        },
+        None => {
+            let n = self.run(i)
+            self.held = self.held + self.s.slice(i, i + n)
+            Some(i + n)
+        },
+    }
+}
+
+fn formula(mut self: Reader, i: Int) -> Option[Int] {
+    if self.has(i, "$$") {
+        let e = self.find(i + 2, "$$")?
+        if self.s.slice(i + 2, e).trim() == "" { return None }
+        self.put(Formula(self.s.slice(i + 2, e).trim()))
+        return Some(e + 2)
+    }
+    // `$5 and $6` is money: a formula starts and ends without a space, and
+    // no digit follows it
+    if text.is_space(self.at(i + 1)) { return None }
+    let mut e = i + 1
+    while e < self.b.len() && self.b[e] != 36 {
+        e = e + (if self.b[e] == 92 { 2 } else { 1 })
+    }
+    if e >= self.b.len() || text.is_space(self.b[e - 1]) || text.is_digit(self.at(e + 1)) { return None }
+    self.put(Formula(self.s.slice(i + 1, e)))
+    Some(e + 1)
+}
+
+// The `]` that closes the `[` at `i`.
+fn closing(self: Reader, i: Int) -> Option[Int] {
+    let mut depth = 0
+    let mut e = i
+    while e < self.b.len() {
+        match self.b[e] {
+            92 => { e = e + 1 },
+            96 => {
+                if let Some((after, _)) = self.code_at(e) { e = after - 1 }
+            },
+            91 => { depth = depth + 1 },
+            93 => {
+                depth = depth - 1
+                if depth == 0 { return Some(e) }
+            },
+            _ => {},
+        }
+        e = e + 1
+    }
+    None
+}
+
+// `(url "title")` at `i`: the place after it, and the url.
+fn target(self: Reader, i: Int) -> Option[(Int, Str)] {
+    if self.at(i) != 40 { return None }
+    let mut e = i + 1
+    while text.is_space(self.at(e)) && e < self.b.len() { e = e + 1 }
+    let from = e
+    let url = if self.at(e) == 60 {
+        let end = self.find(e, ">")?
+        e = end + 1
+        self.s.slice(from + 1, end)
+    } else {
+        let mut depth = 0
+        while e < self.b.len() && !text.is_space(self.b[e]) {
+            if self.b[e] == 40 { depth = depth + 1 }
+            if self.b[e] == 41 {
+                if depth == 0 { break }
+                depth = depth - 1
+            }
+            e = e + 1
+        }
+        self.s.slice(from, e)
+    }
+    while text.is_space(self.at(e)) && e < self.b.len() { e = e + 1 }
+    let q = self.s.slice(e, e + 1)
+    if q == "\"" || q == "'" {
+        e = self.find(e + 1, q)? + 1
+        while text.is_space(self.at(e)) && e < self.b.len() { e = e + 1 }
+    }
+    if self.at(e) != 41 { return None }
+    Some((e + 1, url))
+}
+
+// What a link at `i` shows, where it goes, and the place after it.
+fn linked(self: Reader, i: Int) -> Option[(Str, Str, Int)] {
+    let close = self.closing(i)?
+    let shown = self.s.slice(i + 1, close)
+    if let Some((e, url)) = self.target(close + 1) { return Some((shown, url, e)) }
+    let (label, e) = if self.at(close + 1) == 91 && let Some(end) = self.closing(close + 1) {
+        let own = self.s.slice(close + 2, end)
+        (if own == "" { shown } else { own }, end + 1)
+    } else {
+        (shown, close + 1)
+    }
+    Some((shown, self.refs.get(label.trim().to_lower())?, e))
+}
+
+// `[[note#heading|shown]]` at `i`.
+fn wiki(self: Reader, i: Int) -> Option[(Str, Str, Str, Int)] {
+    if !self.has(i, "[[") { return None }
+    let e = self.find(i + 2, "]]")?
+    let inner = self.s.slice(i + 2, e)
+    if inner.trim() == "" || inner.contains("\n") || inner.contains("[") { return None }
+    let (to, shown) = match inner.index_of("|") {
+        Some(n) => (inner.slice(0, n).trim(), inner.slice(n + 1, inner.len()).trim()),
+        None => (inner.trim(), ""),
+    }
+    let to = if to.ends_with("\\") { to.slice(0, to.len() - 1) } else { to }
+    let (note, heading) = match to.index_of("#") {
+        Some(n) => (to.slice(0, n).trim(), to.slice(n + 1, to.len()).trim()),
+        None => (to, ""),
+    }
+    let shown = if shown != "" {
+        shown
+    } else if heading == "" {
+        note
+    } else if note == "" {
+        heading
+    } else {
+        "{note} › {heading}"
+    }
+    Some((note, heading, shown, e + 2))
+}
+
+fn link(mut self: Reader, i: Int) -> Option[Int] {
+    if let Some((note, heading, shown, e)) = self.wiki(i) {
+        self.put(Wiki(note, heading, shown))
+        return Some(e)
+    }
+    let (shown, url, e) = self.linked(i)?
+    self.put(Link(url, parse(shown, self.refs)))
+    Some(e)
+}
+
+fn picture(mut self: Reader, i: Int) -> Option[Int] {
+    if let Some((note, _, shown, e)) = self.wiki(i + 1) {
+        self.put(Picture(note, shown))
+        return Some(e)
+    }
+    if self.at(i + 1) != 91 { return None }
+    let (shown, url, e) = self.linked(i + 1)?
+    self.put(Picture(url, if shown == "" { url } else { shown }))
+    Some(e)
+}
+
+// `<https://a.b>`, a tag of HTML, which is left out, or a comment.
+fn angle(mut self: Reader, i: Int) -> Option[Int] {
+    if self.has(i, "<!--") { return self.find(i, "-->").map(|e| e + 3) }
+    let e = self.find(i, ">")?
+    let inner = self.s.slice(i + 1, e)
+    if inner == "" { return None }
+    if !inner.contains(" ") && (inner.starts_with("http://") || inner.starts_with("https://") || inner.starts_with("mailto:")) {
+        self.put(Link(inner, [Plain(inner)]))
+        return Some(e + 1)
+    }
+    if !inner.contains(" ") && inner.contains("@") && inner.contains(".") {
+        self.put(Link("mailto:{inner}", [Plain(inner)]))
+        return Some(e + 1)
+    }
+    let first = self.b[i + 1]
+    if !text.is_alpha(first) && !(first == 47 && text.is_alpha(self.at(i + 2))) { return None }
+    let name = inner.replace("/", " ").trim().to_lower()
+    if name == "br" { self.put(Break) }
+    Some(e + 1)
+}
+
+fn entity(mut self: Reader, i: Int) -> Option[Int] {
+    let e = self.find(i, ";")?
+    let name = self.s.slice(i + 1, e)
+    if name.len() > 10 { return None }
+    let said = match name {
+        "amp" => "&",
+        "lt" => "<",
+        "gt" => ">",
+        "quot" => "\"",
+        "apos" => "'",
+        "nbsp" => "\u{a0}",
+        "copy" => "©",
+        "reg" => "®",
+        "trade" => "™",
+        "hellip" => "…",
+        "mdash" => "—",
+        "ndash" => "–",
+        "larr" => "←",
+        "rarr" => "→",
+        "times" => "×",
+        "deg" => "°",
+        "middot" => "·",
+        "bull" => "•",
+        "euro" => "€",
+        "pound" => "£",
+        "sect" => "§",
+        _ => numbered(name)?,
+    }
+    self.held = self.held + said
+    Some(e + 1)
+}
+
+fn numbered(name: Str) -> Option[Str] {
+    if !name.starts_with("#") || name.len() < 2 { return None }
+    let digits = name.slice(1, name.len())
+    let n = if digits.starts_with("x") || digits.starts_with("X") {
+        let mut v = 0
+        for c in digits.slice(1, digits.len()).to_lower().bytes() {
+            let d = if text.is_digit(c) { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else { return None }
+            v = v * 16 + d
+        }
+        v
+    } else {
+        digits.parse_int()?
+    }
+    Some(n.to_char())
+}
+
+fn tag(mut self: Reader, i: Int) -> Option[Int] {
+    if i > 0 && !text.is_space(self.b[i - 1]) && self.b[i - 1] != 40 { return None }
+    let mut e = i + 1
+    let mut letters = false
+    while e < self.b.len() && (is_word(self.b[e]) || self.b[e] == 45 || self.b[e] == 47 || self.b[e] == 95) {
+        letters = letters || !text.is_digit(self.b[e])
+        e = e + 1
+    }
+    // `#12` is a number
+    if !letters { return None }
+    self.put(Tag(self.s.slice(i + 1, e)))
+    Some(e)
+}
+
+// Two spaces keep a line's end; else it is a space.
+fn line_end(mut self: Reader, i: Int) -> Option[Int] {
+    let kept = self.held.ends_with("  ")
+    let mut n = self.held.len()
+    while n > 0 && self.held.slice(n - 1, n) == " " { n = n - 1 }
+    self.held = self.held.slice(0, n)
+    if kept { self.put(Break) } else { self.held = self.held + " " }
+    Some(i + 1)
+}
+
+fn signs(mut self: Reader, i: Int) -> Option[Int] {
+    let n = self.run(i)
+    let c = self.s.slice(i, i + 1)
+    if (c == "~" || c == "=") && n != 2 {
+        self.held = self.held + self.s.slice(i, i + n)
+        return Some(i + n)
+    }
+    let before = if i == 0 { 32 } else { self.b[i - 1] }
+    let after = self.at(i + n)
+    let left = !text.is_space(after) && (!is_punctuation(after) || text.is_space(before) || is_punctuation(before))
+    let right = !text.is_space(before) && (!is_punctuation(before) || text.is_space(after) || is_punctuation(after))
+    // `snake_case` has no emphasis
+    let open = if c == "_" { left && (!right || is_punctuation(before)) } else { left }
+    let close = if c == "_" { right && (!left || is_punctuation(after)) } else { right }
+    self.settle()
+    self.out.push(Signs(c, n, open, close))
+    Some(i + n)
+}
+
+// `https://a.b/c` in the text.
+fn address(mut self: Reader, i: Int) -> Option[Int] {
+    if !self.has(i, "https://") && !self.has(i, "http://") { return None }
+    if i > 0 && is_word(self.b[i - 1]) { return None }
+    let mut e = i
+    let mut depth = 0
+    while e < self.b.len() && !text.is_space(self.b[e]) && self.b[e] != 60 {
+        if self.b[e] == 40 { depth = depth + 1 }
+        if self.b[e] == 41 {
+            if depth == 0 { break }
+            depth = depth - 1
+        }
+        e = e + 1
+    }
+    // the sentence's own sign after it
+    while e > i && ".,:;!?'\"*_~".contains(self.s.slice(e - 1, e)) { e = e - 1 }
+    let url = self.s.slice(i, e)
+    if url.ends_with("//") { return None }
+    self.put(Link(url, [Plain(url)]))
+    Some(e)
+}
+
+// ---------- emphasis ----------
+
+fn whole(p: Piece) -> Span {
+    match p {
+        Whole(s) => s,
+        Signs(c, n, _, _) => Plain(text.repeat(c, n)),
+    }
+}
+
+// Pieces as spans, neighbouring text as one.
+fn spans(pieces: List[Piece]) -> List[Span] {
+    let mut out: List[Span] = []
+    for p in pieces {
+        let s = whole(p)
+        if let Plain(more) = s && let Some(Plain(had)) = out.last() {
+            out[out.len() - 1] = Plain(had + more)
+        } else {
+            out.push(s)
+        }
+    }
+    out
+}
+
+fn paired(pieces: List[Piece]) -> List[Span] {
+    // what is read so far, with signs that may still open something
+    let mut done: List[Piece] = []
+    for p in pieces {
+        let mut p = p
+        while let Signs(c, n, open, true) = p {
+            let Some((at, m)) = opener(done, c, n, open) else { break }
+            let used = if c == "~" || c == "=" || (n >= 2 && m >= 2) { 2 } else { 1 }
+            let inner = spans(done.skip(at + 1))
+            let made = match c {
+                "~" => Struck(inner),
+                "=" => Marked(inner),
+                _ => if used == 2 { Strong(inner) } else { Slanted(inner) },
+            }
+            done = done.take(at)
+            if m > used { done.push(Signs(c, m - used, true, false)) }
+            done.push(Whole(made))
+            p = if n > used { Signs(c, n - used, open, true) } else { Whole(Plain("")) }
+        }
+        if p != Whole(Plain("")) { done.push(p) }
+    }
+    spans(done)
+}
+
+// The nearest signs that these can close.
+fn opener(done: List[Piece], c: Str, n: Int, opens: Bool) -> Option[(Int, Int)] {
+    let mut i = done.len() - 1
+    while i >= 0 {
+        if let Signs(d, m, true, closes) = done[i] && d == c {
+            // the rule of three, for `*a**b*`
+            let odd = (closes || opens) && (m + n) % 3 == 0 && !(m % 3 == 0 && n % 3 == 0)
+            if c == "~" || c == "=" || !odd { return Some((i, m)) }
+        }
+        i = i - 1
+    }
+    None
+}
+
+// The words a list of spans shows.
+pub fn words(spans: List[Span]) -> Str {
+    spans.map(|s| match s {
+        Plain(t) | Code(t) | Formula(t) => t,
+        Strong(x) | Slanted(x) | Struck(x) | Marked(x) | Link(_, x) => words(x),
+        Wiki(_, _, t) | Picture(_, t) => t,
+        Tag(t) => "#{t}",
+        Break => " ",
+    }).join("")
+}
+
+fn read(s: Str) -> List[Span] { parse(s, map([("site", "u")])) }
+
+test "emphasis" {
+    assert_eq(read("a *b* **c**"), [Plain("a "), Slanted([Plain("b")]), Plain(" "), Strong([Plain("c")])])
+    assert_eq(read("***x***"), [Slanted([Strong([Plain("x")])])])
+    assert_eq(read("**a *b* c**"), [Strong([Plain("a "), Slanted([Plain("b")]), Plain(" c")])])
+    assert_eq(read("snake_case_name 2 * 3 * 4"), [Plain("snake_case_name 2 * 3 * 4")])
+    assert_eq(read("*a"), [Plain("*a")])
+    assert_eq(read("*foo**bar*"), [Slanted([Plain("foo**bar")])])
+    assert_eq(read("~~a~~ ==b== ~c~"), [Struck([Plain("a")]), Plain(" "), Marked([Plain("b")]), Plain(" ~c~")])
+    assert_eq(read("(_a_)."), [Plain("("), Slanted([Plain("a")]), Plain(").")])
+}
+
+test "code and escapes" {
+    assert_eq(read("`` a`b `` \\*x\\*"), [Code("a`b"), Plain(" *x*")])
+    assert_eq(read("`open *a*"), [Plain("`open "), Slanted([Plain("a")])])
+    assert_eq(read("AT&amp;T &#8594; &nope;"), [Plain("AT&T → &nope;")])
+}
+
+test "links" {
+    assert_eq(read("[a *b*](https://x.y/(z) \"t\")"), [Link("https://x.y/(z)", [Plain("a "), Slanted([Plain("b")])])])
+    assert_eq(read("[Site] [t][site] [no]"), [Link("u", [Plain("Site")]), Plain(" "), Link("u", [Plain("t")]), Plain(" [no]")])
+    assert_eq(read("see https://a.b/c_d_e."), [Plain("see "), Link("https://a.b/c_d_e", [Plain("https://a.b/c_d_e")]), Plain(".")])
+    assert_eq(read("![alt](p.png)<b>x</b><br>y"), [Picture("p.png", "alt"), Plain("x"), Break, Plain("y")])
+}
+
+test "notes and tags" {
+    assert_eq(read("[[A]] [[A#B]] [[a/b|C]]"), [Wiki("A", "", "A"), Plain(" "), Wiki("A", "B", "A › B"), Plain(" "), Wiki("a/b", "", "C")])
+    assert_eq(read("#one/two a#b #12"), [Tag("one/two"), Plain(" a#b #12")])
+    assert_eq(read("![[p.png]]"), [Picture("p.png", "p.png")])
+}
+
+test "formulas" {
+    assert_eq(read("$x_1$, $5 and $6"), [Formula("x_1"), Plain(", $5 and $6")])
+    assert_eq(read("\\(a*b\\) $$c$$"), [Formula("a*b"), Plain(" "), Formula("c")])
+}
+
+test "lines" {
+    assert_eq(read("a\nb  \nc\\\nd"), [Plain("a b"), Break, Plain("c"), Break, Plain("d")])
+}

@@ -1,0 +1,486 @@
+// LaTeX as marks: where each part of a formula goes.
+use md/math
+use page/fonts
+use page/marks
+use ui
+
+pub struct Style {
+    pub fonts: fonts.Fonts,
+    pub size: Float,
+    // on a line of its own, with room for limits and tall fractions
+    pub open: Bool,
+    pub ink: ui.Ink,
+}
+
+// Half way up a small letter: where fractions have their line.
+fn axis(size: Float) -> Float { size * 0.26 }
+
+fn thin(size: Float) -> Float { marks.larger(1.0, size * 0.055) }
+
+fn small(st: Style) -> Style { { st with size: marks.larger(st.size * 0.7, 7.0), open: false } }
+
+pub fn set(t: math.Tex, st: Style) -> marks.Box {
+    let size = st.size
+    match t {
+        math.Sign(s, _, face) => letters(s, look(face), st),
+        math.Words(s, face) => letters(s, look(face), st),
+        math.Name(s, _) => letters(s, marks.plain(), st),
+        math.Large(s, _) => large(s, st),
+        math.Group(xs) => line(xs, st),
+        math.Space(em) => marks.space(em * size),
+        math.Unknown(s) => letters(s, { marks.plain() with code: true }, { st with ink: ui.Orange, size: size * 0.9 }),
+        math.Fraction(over, under, ruled) => fraction(over, under, ruled, st),
+        math.Root(degree, x) => root(degree, x, st),
+        math.Scripts(on, low, high) => scripts(on, low, high, st),
+        math.Fenced(open, xs, close) => fenced(open, xs, close, st),
+        math.Rows(rows, sides) => grid(rows, sides, st),
+        math.Accent(name, x) => accent(name, x, st),
+        math.Labelled(x, over, under, brace) => labelled(x, over, under, brace, st),
+        math.Boxed(x) => {
+            let inner = set(x, st)
+            let pad = size * 0.3
+            let (w, up, down) = (inner.width + pad * 2.0, inner.up + pad, inner.down + pad)
+            let mut b = marks.space(w)
+            marks.put(mut b, inner, pad, 0.0)
+            b.marks.push(marks.Line([(0.0, -up), (w, -up), (w, down), (0.0, down), (0.0, -up)], thin(size), st.ink))
+            { b with up: up, down: down }
+        },
+    }
+}
+
+fn look(f: math.Face) -> marks.Look {
+    match f {
+        math.Upright => marks.plain(),
+        math.Slanted => { marks.plain() with italic: true },
+        math.Heavy => { marks.plain() with bold: true },
+        math.Typed => { marks.plain() with code: true },
+    }
+}
+
+fn letters(s: Str, look: marks.Look, st: Style) -> marks.Box {
+    if s == "" { return marks.empty() }
+    let low = s.chars().all(|c| "acemnorsuvwxz−+=<>~·αγεικμνοπρστυχωη…→←∼≈".contains(c))
+    let deep = s.chars().any(|c| "gjpqy,;()[]\{}|βγζημξρφχψϕ∫".contains(c))
+    marks.Box {
+        width: st.fonts.width(s, st.size, look),
+        up: st.size * (if low { 0.54 } else { 0.73 }),
+        down: if deep { st.size * 0.21 } else { 0.0 },
+        marks: [marks.Glyphs(0.0, 0.0, s, st.size, look, st.ink)],
+    }
+}
+
+fn large(s: Str, st: Style) -> marks.Box {
+    let tall = "∫∬∭∮".contains(s)
+    let k = match (st.open, tall) {
+        (true, true) => 1.9,
+        (true, false) => 1.55,
+        (false, true) => 1.25,
+        (false, false) => 1.1,
+    }
+    let size = st.size * k
+    // its middle on the axis
+    let middle = axis(st.size)
+    marks.Box {
+        width: st.fonts.width(s, size, marks.plain()),
+        up: middle + size * 0.5,
+        down: size * 0.5 - middle,
+        marks: [marks.Glyphs(0.0, size * 0.3555 - middle, s, size, marks.plain(), st.ink)],
+    }
+}
+
+// ---------- a line, and the space in it ----------
+
+enum Class {
+    Kind(math.Kind),
+    // a fraction or what is in tall signs
+    Inner,
+}
+
+fn class(t: math.Tex) -> Class {
+    match t {
+        math.Sign(_, k, _) => Kind(k),
+        math.Large(_, _) | math.Name(_, _) => Kind(math.Operator),
+        math.Fraction(_, _, _) | math.Fenced(_, _, _) => Inner,
+        math.Scripts(on, _, _) => class(on),
+        math.Labelled(on, _, _, "") => class(on),
+        _ => Kind(math.Ord),
+    }
+}
+
+// The space between two neighbours, in ems.
+fn between(a: Class, b: Class) -> Float {
+    match (a, b) {
+        (Kind(math.Comma), _) => 0.17,
+        (_, Kind(math.Comma | math.Close)) | (Kind(math.Open), _) => 0.0,
+        (Kind(math.Relation), Kind(math.Relation)) => 0.0,
+        (Kind(math.Relation), _) | (_, Kind(math.Relation)) => 0.28,
+        (Kind(math.Binary), _) | (_, Kind(math.Binary)) => 0.22,
+        // `\sin(x)`, but `\sin x`
+        (Kind(math.Operator), Kind(math.Open)) => 0.0,
+        (Kind(math.Operator), _) | (_, Kind(math.Operator)) => 0.17,
+        (Inner, _) => 0.14,
+        (Kind(math.Ord), Inner) => 0.14,
+        _ => 0.0,
+    }
+}
+
+fn line(xs: List[math.Tex], st: Style) -> marks.Box {
+    let mut b = marks.empty()
+    let mut had: Option[Class] = None
+    let mut at = 0.0
+    for x in xs {
+        let one = set(x, st)
+        if let math.Space(_) = x {
+            at = at + one.width
+            continue
+        }
+        let mut k = class(x)
+        // the sign of `-x` belongs to it
+        if k == Kind(math.Binary) && !holds(had) { k = Kind(math.Ord) }
+        if let Some(before) = had { at = at + between(before, k) * st.size }
+        marks.put(mut b, one, at, 0.0)
+        at = at + one.width
+        had = Some(k)
+    }
+    { b with width: at }
+}
+
+// Whether a sign such as + after this stands between two things.
+fn holds(before: Option[Class]) -> Bool {
+    match before {
+        None | Some(Kind(math.Binary | math.Relation | math.Open | math.Comma | math.Operator)) => false,
+        _ => true,
+    }
+}
+
+// ---------- parts ----------
+
+fn fraction(over: math.Tex, under: math.Tex, ruled: Bool, st: Style) -> marks.Box {
+    let part = if st.open { { st with open: false } } else { small(st) }
+    let (a, b) = (set(over, part), set(under, part))
+    let pad = st.size * 0.12
+    let w = marks.larger(a.width, b.width) + pad * 2.0
+    let gap = st.size * 0.14
+    let mut out = marks.space(w)
+    let y = -axis(st.size)
+    marks.put(mut out, a, (w - a.width) / 2.0, y - gap - a.down)
+    marks.put(mut out, b, (w - b.width) / 2.0, y + gap + b.up)
+    if ruled {
+        let t = thin(st.size)
+        out.marks.push(marks.Patch(0.0, y - t / 2.0, w, t, st.ink))
+    }
+    out
+}
+
+fn root(degree: Option[math.Tex], x: math.Tex, st: Style) -> marks.Box {
+    let size = st.size
+    let inner = set(x, st)
+    let t = thin(size)
+    let top = -(marks.larger(inner.up, size * 0.55) + size * 0.16)
+    let foot = inner.down + size * 0.04
+    let hook = size * 0.6
+    let mut at = 0.0
+    let mut out = marks.empty()
+    if let Some(d) = degree {
+        let n = set(d, { small(st) with size: marks.larger(size * 0.55, 6.0) })
+        at = marks.larger(n.width - hook * 0.4, 0.0)
+        marks.put(mut out, n, 0.0, foot - (foot - top) * 0.52 - n.down)
+    }
+    let mid = foot - (foot - top) * 0.42
+    out.marks.push(marks.Line([(at, mid + size * 0.05), (at + hook * 0.22, mid), (at + hook * 0.5, foot), (at + hook, top), (at + hook + inner.width + size * 0.1, top)], t, st.ink))
+    marks.put(mut out, inner, at + hook + size * 0.04, 0.0)
+    { out with width: at + hook + inner.width + size * 0.12, up: marks.larger(out.up, t - top), down: marks.larger(out.down, foot) }
+}
+
+fn over_and_under(on: math.Tex) -> Bool {
+    match on {
+        math.Large(_, over) | math.Name(_, over) => over,
+        _ => false,
+    }
+}
+
+fn scripts(on: math.Tex, low: Option[math.Tex], high: Option[math.Tex], st: Style) -> marks.Box {
+    let base = set(on, st)
+    let part = small(st)
+    let (a, b) = (high.map(|t| set(t, part)), low.map(|t| set(t, part)))
+    if st.open && over_and_under(on) { return stacked(base, a, b, st.size * 0.14) }
+    let size = st.size
+    let mut out = base
+    let mut end = base.width
+    let mut rise = marks.larger(size * 0.36, base.up - part.size * 0.38)
+    let mut drop = marks.larger(size * 0.16, base.down + part.size * 0.1)
+    if let Some(x) = a && let Some(y) = b {
+        // apart from each other
+        let gap = rise - x.down + drop - y.up
+        if gap < size * 0.1 { drop = drop + size * 0.1 - gap }
+        rise = rise + size * 0.03
+    }
+    // a slanted integral has its lower limit further in
+    let back = match on {
+        math.Large("∫" | "∮", _) => base.width * 0.25,
+        _ => 0.0,
+    }
+    if let Some(x) = a {
+        marks.put(mut out, x, base.width + size * 0.05, -rise)
+        end = base.width + size * 0.05 + x.width
+    }
+    if let Some(y) = b {
+        marks.put(mut out, y, base.width + size * 0.03 - back, drop)
+        end = marks.larger(end, base.width + size * 0.03 - back + y.width)
+    }
+    { out with width: end + size * 0.03 }
+}
+
+// One over the other, each in the middle.
+fn stacked(base: marks.Box, over: Option[marks.Box], under: Option[marks.Box], gap: Float) -> marks.Box {
+    let mut w = base.width
+    if let Some(x) = over { w = marks.larger(w, x.width) }
+    if let Some(x) = under { w = marks.larger(w, x.width) }
+    let mut out = marks.space(w)
+    marks.put(mut out, base, (w - base.width) / 2.0, 0.0)
+    if let Some(x) = over { marks.put(mut out, x, (w - x.width) / 2.0, -(base.up + gap + x.down)) }
+    if let Some(x) = under { marks.put(mut out, x, (w - x.width) / 2.0, base.down + gap + x.up) }
+    out
+}
+
+// A quarter of a circle, from one angle to the next: 0 is right, 1 down.
+fn corner(x: Float, y: Float, r: Float, from: Int, back: Bool) -> List[(Float, Float)] {
+    // the sine of 0, 15, ... 90 degrees
+    let sines = [0.0, 0.2588, 0.5, 0.7071, 0.866, 0.9659, 1.0]
+    let turned = sines.with_index().map(|p| {
+        let (s, c) = (p.1, sines[6 - p.0])
+        match from {
+            0 => (x + r * c, y + r * s),
+            1 => (x - r * s, y + r * c),
+            2 => (x - r * c, y - r * s),
+            _ => (x + r * s, y - r * c),
+        }
+    })
+    if back { turned.reverse() } else { turned }
+}
+
+// The left sign of a pair, `h` tall from 0 down, and how wide it is.
+fn drawn(s: Str, h: Float, size: Float) -> (List[List[(Float, Float)]], Float) {
+    let w = size * 0.32
+    match s {
+        "(" => {
+            let deep = marks.smaller(size * 0.4, h * 0.2)
+            let points = (0..<17).map(|i| {
+                let t = i.to_float() / 8.0 - 1.0
+                (size * 0.06 + deep * t * t, h * (t + 1.0) / 2.0)
+            })
+            ([points], size * 0.12 + deep)
+        },
+        "[" => ([[(w, 0.0), (size * 0.08, 0.0), (size * 0.08, h), (w, h)]], w),
+        "⌊" => ([[(size * 0.08, 0.0), (size * 0.08, h), (w, h)]], w),
+        "⌈" => ([[(w, 0.0), (size * 0.08, 0.0), (size * 0.08, h)]], w),
+        "⟨" => ([[(w, 0.0), (size * 0.06, h / 2.0), (w, h)]], w),
+        "|" => ([[(size * 0.12, 0.0), (size * 0.12, h)]], size * 0.24),
+        "‖" => ([[(size * 0.1, 0.0), (size * 0.1, h)], [(size * 0.28, 0.0), (size * 0.28, h)]], size * 0.38),
+        "\{" => {
+            let r = size * 0.2
+            let mid = h / 2.0
+            let x = size * 0.26
+            let points = corner(x + r, r, r, 2, false).reverse() + corner(x - r, mid - r, r, 0, false) + corner(x - r, mid + r, r, 3, false) + corner(x + r, h - r, r, 1, true)
+            ([points], x + r + size * 0.04)
+        },
+        _ => ([], 0.0),
+    }
+}
+
+fn opposite(s: Str) -> Str {
+    match s {
+        ")" => "(",
+        "]" => "[",
+        "\}" => "\{",
+        "⌋" => "⌊",
+        "⌉" => "⌈",
+        "⟩" => "⟨",
+        _ => s,
+    }
+}
+
+// A sign `h` tall around the axis; `right` for the second of a pair.
+fn fence(s: Str, h: Float, right: Bool, st: Style) -> marks.Box {
+    if s == "" { return marks.space(st.size * 0.05) }
+    // `\left)` is a mirrored sign on the left
+    let left = opposite(s)
+    let mirrored = left != s || (right && (s == "|" || s == "‖"))
+    let (lines, w) = drawn(left, h, st.size)
+    if lines.is_empty() { return letters(s, marks.plain(), st) }
+    let top = -axis(st.size) - h / 2.0
+    let ink = st.ink
+    marks.Box {
+        width: w,
+        up: -top,
+        down: top + h,
+        marks: lines.map(|l| marks.Line(l.map(|p| (if mirrored { w - p.0 } else { p.0 }, p.1 + top)), thin(st.size), ink)),
+    }
+}
+
+fn fenced(open: Str, xs: List[math.Tex], close: Str, st: Style) -> marks.Box {
+    let inner = line(xs, st)
+    let a = axis(st.size)
+    let h = marks.larger(inner.up - a, inner.down + a) * 2.0
+    let mut parts = [marks.empty(), inner, marks.empty()]
+    if h <= st.size * 1.15 {
+        parts[0] = letters(open, marks.plain(), st)
+        parts[2] = letters(close, marks.plain(), st)
+    } else {
+        parts[0] = fence(open, h + st.size * 0.1, false, st)
+        parts[2] = fence(close, h + st.size * 0.1, true, st)
+    }
+    let mut out = marks.empty()
+    let mut at = 0.0
+    for p in parts {
+        marks.put(mut out, p, at, 0.0)
+        at = at + p.width
+    }
+    out
+}
+
+fn grid(rows: List[List[math.Tex]], sides: Str, st: Style) -> marks.Box {
+    let size = st.size
+    let pairs = sides == "rl"
+    let cells = rows.map(|r| r.map(|t| set(t, { st with open: st.open && pairs })))
+    let columns = cells.map(|r| r.len()).max() ?? 0
+    let mut widths: List[Float] = []
+    let mut starts: List[Float] = []
+    let mut at = 0.0
+    for c in 0..<columns {
+        let w = cells.fold(0.0, |w, r| match r.get(c) {
+            Some(b) => marks.larger(w, b.width),
+            None => w,
+        })
+        if c > 0 {
+            at = at + (if !pairs { size } else if c % 2 == 0 { size * 2.0 } else { size * 0.28 })
+        }
+        starts.push(at)
+        widths.push(w)
+        at = at + w
+    }
+    // where each row stands
+    let mut out = marks.space(at)
+    let mut y = 0.0
+    let mut foot = 0.0
+    let mut placed: List[Float] = []
+    for (i, r) in cells.with_index() {
+        let up = r.fold(size * 0.7, |u, b| marks.larger(u, b.up))
+        let down = r.fold(size * 0.2, |d, b| marks.larger(d, b.down))
+        y = foot + (if i == 0 { 0.0 } else {
+            size * (if pairs { 0.45 } else { 0.35 })
+        }) + up
+        placed.push(y)
+        foot = y + down
+    }
+    let shift = -axis(size) - foot / 2.0
+    for (i, r) in cells.with_index() {
+        for (c, b) in r.with_index() {
+            let spare = widths[c] - b.width
+            let side = sides.slice(c % sides.len(), c % sides.len() + 1)
+            let x = starts[c] + (match side {
+                "l" => 0.0,
+                "r" => spare,
+                _ => spare / 2.0,
+            })
+            marks.put(mut out, b, x, placed[i] + shift)
+        }
+    }
+    { out with up: -shift, down: foot + shift, width: at }
+}
+
+fn accent(name: Str, x: math.Tex, st: Style) -> marks.Box {
+    let size = st.size
+    let b = set(x, st)
+    let t = thin(size)
+    let y = -(b.up + size * 0.12)
+    let mid = b.width / 2.0 + size * 0.04
+    let half = marks.smaller(size * 0.22, marks.larger(b.width / 2.0, size * 0.14))
+    let mut out = b
+    let line = |points: List[(Float, Float)]| marks.Line(points, t, st.ink)
+    match name {
+        "hat" => out.marks.push(line([(mid - half, y), (mid, y - size * 0.14), (mid + half, y)])),
+        "check" => out.marks.push(line([(mid - half, y - size * 0.14), (mid, y), (mid + half, y - size * 0.14)])),
+        "bar" => out.marks.push(line([(size * 0.04, y), (b.width, y)])),
+        "underline" => {
+            out.marks.push(line([(0.0, b.down + size * 0.12), (b.width, b.down + size * 0.12)]))
+            return { out with down: b.down + size * 0.2 }
+        },
+        "vec" => {
+            let (from, to) = (if b.width > size { 0.0 } else { mid - half }, if b.width > size { b.width } else { mid + half })
+            out.marks.push(line([(from, y - size * 0.04), (to, y - size * 0.04)]))
+            out.marks.push(line([(to - size * 0.12, y - size * 0.13), (to, y - size * 0.04), (to - size * 0.12, y + size * 0.05)]))
+        },
+        "dot" => out.marks.push(marks.Dot(mid, y - size * 0.03, size * 0.06, st.ink)),
+        "ddot" => {
+            out.marks.push(marks.Dot(mid - size * 0.12, y - size * 0.03, size * 0.06, st.ink))
+            out.marks.push(marks.Dot(mid + size * 0.12, y - size * 0.03, size * 0.06, st.ink))
+        },
+        "tilde" => out.marks.push(line([(mid - half, y), (mid - half * 0.5, y - size * 0.09), (mid, y - size * 0.05), (mid + half * 0.5, y - size * 0.01), (mid + half, y - size * 0.1)])),
+        "cancel" => {
+            out.marks.push(line([(0.0, b.down), (b.width, -b.up)]))
+            return out
+        },
+        _ => {},
+    }
+    { out with up: b.up + size * 0.3 }
+}
+
+// A brace lying over or under something `w` wide; its foot is at 0.
+fn lying(w: Float, over: Bool, st: Style) -> marks.Box {
+    let (lines, h) = drawn("\{", marks.larger(w, st.size * 0.9), st.size)
+    let ink = st.ink
+    marks.Box {
+        width: w,
+        up: if over { h } else { 0.0 },
+        down: if over { 0.0 } else { h },
+        marks: lines.map(|l| marks.Line(l.map(|p| (p.1, if over { p.0 - h } else { h - p.0 })), thin(st.size), ink)),
+    }
+}
+
+fn labelled(x: math.Tex, over: Option[math.Tex], under: Option[math.Tex], brace: Str, st: Style) -> marks.Box {
+    let part = small(st)
+    let mut base = set(x, st)
+    let gap = st.size * 0.1
+    // an arrow as long as its label
+    if let math.Sign("⟶" | "⟵" as s, _, _) = x {
+        let mut w = st.size * 1.6
+        for t in [over, under] {
+            if let Some(l) = t { w = marks.larger(w, set(l, part).width + st.size * 0.8) }
+        }
+        let y = -axis(st.size)
+        let (tip, back) = if s == "⟶" { (w, -1.0) } else { (0.0, 1.0) }
+        let d = st.size * 0.18
+        base = marks.Box { width: w, up: axis(st.size) + d, down: d - axis(st.size), marks: [marks.Line([(0.0, y), (w, y)], thin(st.size), st.ink), marks.Line([(tip + back * d, y - d * 0.8), (tip, y), (tip + back * d, y + d * 0.8)], thin(st.size), st.ink)] }
+    }
+    if brace == "over" { base = stacked(base, Some(lying(base.width, true, st)), None, gap) }
+    if brace == "under" { base = stacked(base, None, Some(lying(base.width, false, st)), gap) }
+    stacked(base, over.map(|t| set(t, part)), under.map(|t| set(t, part)), gap)
+}
+
+fn try(s: Str) -> marks.Box { set(math.parse(s), Style { fonts: fonts.load(), size: 20.0, open: true, ink: ui.Plain }) }
+
+test "a fraction is taller than its parts" {
+    let (x, f) = (try("x"), try("\\frac\{x}\{y}"))
+    assert(f.up > x.up && f.down > x.down)
+    // two letters and the line
+    assert_eq(f.marks.len(), 3)
+}
+
+test "space goes around signs that stand between things" {
+    assert(try("a+b").width > try("a").width + try("+").width + try("b").width + 5.0)
+    assert_eq(try("-b").width, try("-").width + try("b").width)
+}
+
+test "signs grow with what they hold" {
+    assert(try("\\left(x\\right)").up < 20.0)
+    assert(try("\\left(\\frac\{x}\{y}\\right)").up > 20.0)
+    assert(try("\\begin\{pmatrix}1\\\\2\\\\3\\end\{pmatrix}").down > 20.0)
+}
+
+test "limits go over and under on a line of their own" {
+    let inline = |s: Str| set(math.parse(s), Style { fonts: fonts.load(), size: 20.0, open: false, ink: ui.Plain })
+    assert(try("\\sum_\{i=1}^n").width < inline("\\sum_\{i=1}^n").width * 1.2)
+    assert(try("\\sum_\{i=1}^n").down > inline("\\sum_\{i=1}^n").down)
+    assert(try("\\overbrace\{a+b}^\{n}").up > try("a+b").up + 10.0)
+}

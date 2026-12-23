@@ -1,0 +1,26 @@
+name: mac
+on:
+  push:
+    branches: [main, "claude/**"]
+  pull_request:
+jobs:
+  look:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: AlfonsoCampodonico/limen-lang
+          ref: claude/project-thread-4ryp1n
+          path: limen-lang
+      - name: The runtime compiles
+        run: |
+          cd limen-lang/src/runtime
+          grep -n fobjc ../../dev/ui/*.sh ../../selfhost/native.lmn | head
+          clang -fsyntax-only -Wall -fobjc-arc limen_ui_mac.m
+          clang -fsyntax-only -Wall -fobjc-arc -target arm64-apple-ios17.0-macabi -isysroot "$(xcrun --show-sdk-path)" -iframework "$(xcrun --show-sdk-path)/System/iOSSupport/System/Library/Frameworks" limen_ui_ios.m || echo "ios: see above"
+      - name: Widths
+        run: swift scripts/widths.swift > widths.txt && tail -21 widths.txt
+      - uses: actions/upload-artifact@v4
+        with: { name: widths, path: widths.txt }
