@@ -17,6 +17,7 @@ drive() {
   (sleep 60; kill $p 2> /dev/null) & k=$!
   s=0; wait $p || s=$?
   kill $k 2> /dev/null || true
+  wait $k 2> /dev/null || true
   echo "$1: exit $s"
   return $s
 }
@@ -45,7 +46,13 @@ if [ "$CI" ]; then
   sleep 6
   screencapture -x "$pics/app-open.png" || true
   pgrep -fl markdown-notes
-  osascript -e 'tell application "Markdown" to quit' || pkill -f markdown-notes
+  # it closes its window first, and says that it did not quit at once
+  osascript -e 'tell application "Markdown" to quit' || true
+  sleep 2
+  if pgrep -fl markdown-notes; then
+    echo "it did not quit" >&2
+    exit 1
+  fi
 fi
 find "$pics" -size 0 -delete
 ls "$pics"
