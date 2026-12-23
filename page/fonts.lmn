@@ -1,5 +1,5 @@
 // How wide the platform's letters are. The `ui` module draws text but does
-// not measure it, so page/widths.txt holds what scripts/widths.swift measured
+// not measure it, so page/widths.txt holds what mac/widths.swift measured
 // on a Mac.
 use page/marks
 

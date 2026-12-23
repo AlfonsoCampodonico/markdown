@@ -111,7 +111,10 @@ fn board(a: state.App) -> ui.Board {
 fn target(a: state.App, x: Float, y: Float) -> Option[(layout.Target, Int)] {
     if a.open.is_none() { return None }
     let (x, y) = (x - a.left(), y + a.scroll - state.top())
-    a.page.hit(x, y) ?? a.tail.hit(x, y - a.page.height)
+    match a.page.hit(x, y) {
+        None => a.tail.hit(x, y - a.page.height),
+        found => found,
+    }
 }
 
 // ---------- the menus ----------
@@ -406,7 +409,7 @@ fn press(mut t: ui.Trial[state.App, Msg], to: layout.Target) {
     for s in a.page.slabs {
         for h in s.slab.hits {
             if h.to == to {
-                assert(t.hear("The page", ui.Input.Down(a.left() + h.x + 1.0, state.top() + s.y + h.y + 1.0 - a.scroll, 1, ui.held(false, false, false))))
+                assert(t.hear("The page", ui.Down(a.left() + h.x + 1.0, state.top() + s.y + h.y + 1.0 - a.scroll, 1, ui.held(false, false, false))))
                 return
             }
         }

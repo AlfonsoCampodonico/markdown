@@ -1,26 +1,79 @@
+# Tests, the app, and pictures of it at work, on a Mac.
 name: mac
 on:
   push:
-    branches: [main, "claude/**"]
+    branches: [main]
   pull_request:
+  workflow_dispatch:
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
 jobs:
-  look:
+  mac:
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: actions/checkout@v7
         with:
           repository: AlfonsoCampodonico/limen-lang
-          ref: claude/project-thread-4ryp1n
-          path: limen-lang
-      - name: The runtime compiles
-        run: |
-          cd limen-lang/src/runtime
-          grep -n fobjc ../../dev/ui/*.sh ../../selfhost/native.lmn | head
-          clang -fsyntax-only -Wall -fobjc-arc limen_ui_mac.m
-          clang -fsyntax-only -Wall -fobjc-arc -target arm64-apple-ios17.0-macabi -isysroot "$(xcrun --show-sdk-path)" -iframework "$(xcrun --show-sdk-path)/System/iOSSupport/System/Library/Frameworks" limen_ui_ios.m || echo "ios: see above"
-      - name: Widths
-        run: swift scripts/widths.swift > widths.txt && tail -21 widths.txt
+          path: _build/limen-lang
+      - name: Which Limen
+        id: limen
+        run: echo "sha=$(git -C _build/limen-lang rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: had
+        with:
+          path: |
+            _build/limen-lang/_build/seed
+            _build/limen-lang/_build/limen
+            _build/limen-lang/_build/limen.c
+          key: limen-${{ runner.os }}-${{ runner.arch }}-${{ steps.limen.outputs.sha }}
+          restore-keys: limen-${{ runner.os }}-${{ runner.arch }}-
+      - name: Letter widths
+        run: swift mac/widths.swift > _build/widths.txt && cat _build/widths.txt
       - uses: actions/upload-artifact@v4
-        with: { name: widths, path: widths.txt }
+        with:
+          name: widths
+          path: _build/widths.txt
+      - name: Build Limen
+        run: sh _build/limen-lang/bootstrap/build.sh
+      - uses: actions/cache/save@v4
+        if: steps.had.outputs.cache-hit != 'true'
+        with:
+          path: |
+            _build/limen-lang/_build/seed
+            _build/limen-lang/_build/limen
+            _build/limen-lang/_build/limen.c
+          key: ${{ steps.had.outputs.cache-primary-key }}
+      - name: Tests
+        run: sh mac/test.sh _build/limen-lang/_build/limen
+      - name: Markdown.app
+        run: |
+          sh mac/build.sh _build/limen-lang/_build/limen
+          ditto -c -k --keepParent dist/Markdown.app dist/Markdown.zip
+      - name: The app's MCP server
+        run: sh mac/try-mcp.sh
+      - name: The window at work
+        run: sh mac/try-window.sh _build/limen-lang
+      # for reading a run where its artifacts can't be downloaded
+      - name: The pictures, small, as text
+        if: always()
+        run: |
+          cd _build/pictures && mkdir -p small
+          for p in *.png; do
+            sips -Z 1100 -s format jpeg -s formatOptions 60 "$p" --out "small/$p.jpg" > /dev/null
+            echo "picture $p $(base64 -i "small/$p.jpg" | tr -d '\n' | fold -w 4000 | tr '\n' ' ')"
+          done
+          rm -r small
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pictures
+          path: _build/pictures
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Markdown.app
+          path: dist/Markdown.zip

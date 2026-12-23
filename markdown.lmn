@@ -1,0 +1,96 @@
+// Markdown, an editor for a folder of notes.
+//
+//   markdown          opens the window
+//   markdown mcp      is a Model Context Protocol server, for local assistants
+//
+// Its notes are the Markdown files of the folder it is granted.
+use app/disk
+use app/mcp
+use app/state
+use app/vault
+use app/window
+use page/fonts
+use ui
+
+fn version() -> Str { "0.1.0" }
+
+fn welcome() -> List[(Str, Str)] { [("Welcome.md", embed("samples/Welcome.md")), ("Math.md", embed("samples/Math.md"))] }
+
+// Does what waits for the person or the clipboard, and says what came of it.
+fn perform(desk: Ui, t: state.Task) -> Result[Option[window.Msg], IoError] {
+    match t {
+        state.Copy(text) => {
+            ui.copy(desk, text)?
+            Ok(None)
+        },
+        state.Import => {
+            let Some(f) = ui.open_file(desk, "Import a Markdown file", ["md", "markdown", "txt"])? else { return Ok(None) }
+            defer f.close()
+            Ok(Some(window.Imported(f.name(), f.read()?)))
+        },
+        state.Export(name, text) => {
+            let Some(f) = ui.save_file(desk, "Save a copy", name)? else { return Ok(None) }
+            defer f.close()
+            f.write(text)?
+            Ok(None)
+        },
+    }
+}
+
+fn main(root: Root) -> Result[(), IoError] {
+    let (fs, clock) = (root.fs, root.clock)
+    if root.args().first() == Some("mcp") {
+        mcp.serve(root.stdin, root.stdout, version(), fs)
+        return Ok(())
+    }
+    let mut notes = vault.load(fs)?
+    // an empty folder gets two notes that show what there is
+    if notes.notes.is_empty() && notes.folders.is_empty() {
+        for (p, text) in welcome() { disk.write(fs, p, text)? }
+        notes = vault.load(fs)?
+    }
+    let mut first = state.launch(notes, fonts.load())
+    if first.vault.find("Welcome.md").is_some() { first.visit("Welcome.md") }
+    first.back = []
+    let orders: Chan[disk.Order] = channel(256)
+    let inbox: Chan[window.Msg] = channel(16)
+    let tasks: Chan[state.Task] = channel(16)
+    let closed: Chan[()] = channel(0)
+    let kept: Shared[Result[(), IoError]] = shared(Ok(()))
+    let end: Shared[Result[(), IoError]] = shared(Ok(()))
+    let keeper = disk.keeper(fs, notes)
+    // once the window is gone nobody hears the news
+    let open = atomic(1)
+    group all {
+        all.go(|| kept.set(disk.keep(fs, clock, keeper, orders, |n| if open.get() == 1 {
+            select {
+                inbox.send(window.News(n)) => {},
+                closed.recv() => {},
+            }
+        })))
+        let _ = group g until closed.recv() {
+            g.go(|| {
+                while let Some(t) = tasks.recv() {
+                    match perform(root.ui, t) {
+                        Ok(Some(m)) => inbox.send(m),
+                        Ok(None) => {},
+                        Err(e) => inbox.send(window.Told("{e}")),
+                    }
+                }
+            })
+            let step = |mut a: state.App, m: window.Msg| {
+                window.step(mut a, m)
+                for t in a.tasks { tasks.send(t) }
+                a.tasks = []
+                for o in a.orders { orders.send(o) }
+                a.orders = []
+            }
+            if let Err(e) = ui.run(root.ui, "Markdown", first, inbox, window.view, step) { end.set(Err(e)) }
+            open.set(0)
+            closed.close()
+        }
+        orders.close()
+    }
+    end.get()?
+    kept.get()
+}

@@ -1,0 +1,263 @@
+// The Model Context Protocol server that lets local assistants work with the
+// notes: read and search them, and, unless the folder is granted read-only,
+// write them. Nothing here deletes a note.
+//
+// It speaks MCP over standard input and output and works on the files
+// themselves. An open window sees what changed within a second or two.
+use app/disk
+use app/vault
+use json
+
+pub type Reply = Result[json.Value, Str]
+
+// The version without a handshake: each request names the version it uses.
+fn modern() -> Str { "2026-07-28" }
+
+// Versions that open with `initialize`, newest first.
+fn legacy() -> List[Str] { ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] }
+
+fn instructions() -> Str { "A folder of Markdown notes on this computer, which the person also has open in the Markdown app. Notes link to each other as [[Note]] or [[Note#Heading|shown text]], have tags such as #idea, and may have LaTeX between $ or $$. Search before creating a note, and link related notes. Read a note before editing it. Notes can't be deleted from here." }
+
+fn object(fields: List[(Str, json.Value)]) -> json.Value { json.Obj(fields.map(|f| json.field(f.0, f.1))) }
+
+fn failure(id: json.Value, code: Int, message: Str, data: Option[json.Value]) -> json.Value {
+    let mut error = [("code", json.Int(code)), ("message", json.Str(message))]
+    if let Some(d) = data { error.push(("data", d)) }
+    object([("jsonrpc", json.Str("2.0")), ("id", id), ("error", object(error))])
+}
+
+fn text_at(v: json.Value, path: List[Str]) -> Option[Str] {
+    let mut at = v
+    for key in path { at = at.get(key)? }
+    at.as_str()
+}
+
+// The tools, without those that write when the notes are read-only.
+fn tools(writes: Bool) -> List[json.Value] {
+    let all = (json.parse(embed("tools.json")) ?? panic("tools.json is not JSON")).as_list() ?? []
+    all.filter(|t| writes || (t.get("annotations") ?? json.Null).get("readOnlyHint") == Some(json.Bool(true)))
+}
+
+// The reply to one message, or None for a notification. `run` runs a tool.
+fn respond(request: json.Value, version: Str, writes: Bool, run: fn(Str, json.Value) -> Reply) -> Option[json.Value] {
+    let id = request.get("id")?
+    let params = request.get("params") ?? json.Obj([])
+    let asked = text_at(params, ["_meta", "io.modelcontextprotocol/protocolVersion"])
+    if let Some(v) = asked && v != modern() {
+        return Some(failure(id, -32022, "Unsupported protocol version", Some(object([("supported", json.Arr([json.Str(modern())])), ("requested", json.Str(v))]))))
+    }
+    let info = object([("name", json.Str("markdown")), ("title", json.Str("Markdown")), ("version", json.Str(version))])
+    let can = object([("tools", json.Obj([]))])
+    let mut result = match text_at(request, ["method"]) ?? "" {
+        "server/discover" => [
+            ("supportedVersions", json.Arr([json.Str(modern())])),
+            ("capabilities", can),
+            ("instructions", json.Str(instructions())),
+            ("ttlMs", json.Int(300_000)),
+            ("cacheScope", json.Str("public")),
+        ],
+        "initialize" => {
+            let theirs = text_at(params, ["protocolVersion"]) ?? ""
+            [
+                ("protocolVersion", json.Str(if legacy().contains(theirs) { theirs } else { legacy()[0] })),
+                ("capabilities", can),
+                ("serverInfo", info),
+                ("instructions", json.Str(instructions())),
+            ]
+        },
+        "ping" => [],
+        "tools/list" => [("tools", json.Arr(tools(writes))), ("ttlMs", json.Int(300_000)), ("cacheScope", json.Str("public"))],
+        "tools/call" => {
+            let name = text_at(params, ["name"]) ?? ""
+            if !tools(writes).any(|t| text_at(t, ["name"]) == Some(name)) { return Some(failure(id, -32602, "Unknown tool: {name}", None)) }
+            let args = match params.get("arguments") {
+                None | Some(json.Null) => json.Obj([]),
+                Some(v) => v,
+            }
+            let (text, failed) = match run(name, args) {
+                Ok(json.Str(s)) => (s, false),
+                Ok(v) => (json.stringify(v), false),
+                Err(e) => (e, true),
+            }
+            [("content", json.Arr([object([("type", json.Str("text")), ("text", json.Str(text))])])), ("isError", json.Bool(failed))]
+        },
+        method => { return Some(failure(id, -32601, "Unknown method: {method}", None)) },
+    }
+    if asked.is_some() {
+        result.push(("resultType", json.Str("complete")))
+        result.push(("_meta", object([("io.modelcontextprotocol/serverInfo", info)])))
+    }
+    Some(object([("jsonrpc", json.Str("2.0")), ("id", id), ("result", object(result))]))
+}
+
+// Answers requests until the assistant closes standard input.
+pub fn serve(stdin: Stdin, stdout: Stdout, version: Str, fs: Fs) {
+    while let Some(line) = stdin.read_line() {
+        if line.trim() == "" { continue }
+        let reply = match json.parse(line) {
+            Ok(request) => respond(request, version, !fs.is_read_only(), |tool, args| call(fs, tool, args)),
+            Err(e) => Some(failure(json.Null, -32700, e, None)),
+        }
+        if let Some(r) = reply { stdout.print(json.stringify(r)) }
+    }
+}
+
+// ---------- the tools ----------
+
+fn need(args: json.Value, key: Str) -> Result[Str, Str] {
+    match args.get(key) {
+        Some(json.Str(s)) => Ok(s),
+        None | Some(json.Null) => Err("`{key}` is missing."),
+        _ => Err("`{key}` has to be text."),
+    }
+}
+
+fn said(e: IoError) -> Str { "{e}" }
+
+// The note an argument names, by its path or by its name.
+fn note(v: vault.Vault, args: json.Value) -> Result[vault.Note, Str] {
+    let asked = need(args, "note")?
+    let whole = match v.find(asked) {
+        Some(i) => Some(v.notes[i].path),
+        None => vault.names(v.notes.map(|n| n.path)).resolve("", asked),
+    }
+    let Some(p) = whole else { return Err("There is no note “{asked}”. list_notes or search_notes gives the paths.") }
+    Ok(vault.Note { path: p, text: v.text_of(p) ?? "" })
+}
+
+fn make_dirs(fs: Fs, dir: Str) -> Result[(), IoError] {
+    if dir == "" || fs.is_dir(dir) { return Ok(()) }
+    make_dirs(fs, vault.folder(dir))?
+    fs.make_dir(dir)
+}
+
+fn free_path(v: vault.Vault, asked: Str) -> Result[Str, Str] {
+    let p = if vault.is_note(asked) { asked } else { "{asked}.md" }
+    if let Some(why) = vault.refuse(p) { return Err(why) }
+    let low = p.to_lower()
+    if v.notes.any(|n| n.path.to_lower() == low) { return Err("“{p}” is there already.") }
+    Ok(p)
+}
+
+fn at(p: Str) -> json.Value { object([("path", json.Str(p))]) }
+
+fn call(fs: Fs, tool: Str, args: json.Value) -> Reply {
+    let v = vault.load(fs).map_error(|e| "Couldn’t read the notes: {e}")?
+    match tool {
+        "list_notes" => {
+            let dir = match args.get("folder") {
+                Some(json.Str(s)) => if s.ends_with("/") { s.slice(0, s.len() - 1) } else { s },
+                _ => "",
+            }
+            let mine = |p: Str| dir == "" || p.starts_with("{dir}/")
+            if dir != "" && !v.folders.contains(dir) { return Err("There is no folder “{dir}”.") }
+            Ok(object([("notes", json.Arr(v.notes.filter(|n| mine(n.path)).map(|n| json.Str(n.path)))), ("folders", json.Arr(v.folders.filter(mine).map(|f| json.Str(f))))]))
+        },
+        "read_note" => {
+            let n = note(v, args)?
+            Ok(object([("path", json.Str(n.path)), ("text", json.Str(n.text))]))
+        },
+        "search_notes" => {
+            let limit = match args.get("limit") {
+                Some(json.Int(n)) => n.max(1),
+                _ => 50,
+            }
+            let all = v.search(need(args, "query")?)
+            Ok(object([
+                ("found", json.Int(all.len())),
+                ("notes", json.Arr(all.take(limit).map(|f| object([("path", json.Str(f.path)), ("count", json.Int(f.count)), ("line", json.Int(f.line + 1)), ("text", json.Str(f.words))])))),
+            ]))
+        },
+        "get_backlinks" => {
+            let n = note(v, args)?
+            Ok(object([("path", json.Str(n.path)), ("backlinks", json.Arr(v.mentions(n.path).map(|m| object([("path", json.Str(m.path)), ("line", json.Int(m.line + 1)), ("text", json.Str(m.words))]))))]))
+        },
+        "create_note" => {
+            let p = free_path(v, need(args, "path")?)?
+            let text = need(args, "text")?
+            make_dirs(fs, vault.folder(p)).map_error(said)?
+            disk.write(fs, p, text).map_error(said)?
+            Ok(at(p))
+        },
+        "edit_note" => {
+            let n = note(v, args)?
+            let (old, new) = (need(args, "old")?, need(args, "new")?)
+            if old == "" { return Err("`old` is empty. append_to_note adds to a note.") }
+            let pieces = n.text.split(old)
+            if pieces.len() == 1 { return Err("`old` is not in “{n.path}”. Read the note again: it may have changed.") }
+            if pieces.len() > 2 { return Err("`old` is in “{n.path}” {pieces.len() - 1} times. Include more of what is around it.") }
+            disk.write(fs, n.path, pieces.join(new)).map_error(said)?
+            Ok(at(n.path))
+        },
+        "append_to_note" => {
+            let n = note(v, args)?
+            let more = need(args, "text")?
+            let gap = if n.text == "" || n.text.ends_with("\n") { "" } else { "\n" }
+            disk.write(fs, n.path, n.text + gap + more + (if more.ends_with("\n") { "" } else { "\n" })).map_error(said)?
+            Ok(at(n.path))
+        },
+        "move_note" => {
+            let n = note(v, args)?
+            let p = free_path(v, need(args, "to")?)?
+            let from = n.path
+            let linked = v.relinked(|q| if q == from { p } else { q })
+            make_dirs(fs, vault.folder(p)).map_error(said)?
+            // the note first: if the rest fails, links are wrong but nothing
+            // is lost
+            fs.rename(from, p).map_error(said)?
+            for m in linked {
+                disk.write(fs, if m.path == from { p } else { m.path }, m.text).map_error(said)?
+            }
+            Ok(object([("path", json.Str(p)), ("links_changed_in", json.Arr(linked.filter(|m| m.path != from).map(|m| json.Str(m.path))))]))
+        },
+        _ => Err("Unknown tool: {tool}"),
+    }
+}
+
+fn says(request: Str) -> Str {
+    match respond(json.parse(request) ?? panic("not JSON"), "1.0", false, |name, args| if name == "read_note" { Err("no such note") } else { Ok(args) }) {
+        Some(v) => json.stringify(v),
+        None => "nothing",
+    }
+}
+
+test "the protocol" {
+    assert(says(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`).starts_with(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"markdown"`))
+    assert_eq(says(`{"jsonrpc":"2.0","method":"notifications/initialized"}`), "nothing")
+    assert(says(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_note"}}`).contains(`"text":"no such note"}],"isError":true`))
+    assert(says(`{"jsonrpc":"2.0","id":2,"method":"dance"}`).contains("-32601"))
+    let modern = |v: Str| says(`{"jsonrpc":"2.0","id":3,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"VERSION"}}}`.replace("VERSION", v))
+    assert(modern("2026-07-28").contains(`"resultType":"complete"`))
+    assert(modern("2020-01-01").contains("-32022"))
+}
+
+test "read-only notes have no tools that write" {
+    assert_eq(tools(true).len(), 8)
+    assert_eq(tools(false).len(), 4)
+    assert(says(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"edit_note"}}`).contains("-32602"))
+}
+
+fn ask(fs: Fs, tool: Str, args: List[(Str, Str)]) -> Str {
+    match call(fs, tool, object(args.map(|a| (a.0, json.Str(a.1))))) {
+        Ok(v) => json.stringify(v),
+        Err(e) => "error: {e}",
+    }
+}
+
+test "the tools" (fs: virtual Fs) {
+    assert_eq(ask(fs, "create_note", [("path", "work/plan"), ("text", "# Plan\ncall [[Ana]]\n")]), `{"path":"work/plan.md"}`)
+    assert(ask(fs, "create_note", [("path", "Work/Plan.md"), ("text", "")]).starts_with("error"))
+    assert(ask(fs, "create_note", [("path", "../out.md"), ("text", "")]).starts_with("error"))
+    assert_eq(ask(fs, "create_note", [("path", "Ana.md"), ("text", "tea tea")]), `{"path":"Ana.md"}`)
+    assert_eq(ask(fs, "list_notes", []), `{"notes":["Ana.md","work/plan.md"],"folders":["work"]}`)
+    assert_eq(ask(fs, "get_backlinks", [("note", "ana")]), `{"path":"Ana.md","backlinks":[{"path":"work/plan.md","line":2,"text":"call [[Ana]]"}]}`)
+    assert_eq(ask(fs, "search_notes", [("query", "TEA")]), `{"found":1,"notes":[{"path":"Ana.md","count":2,"line":1,"text":"tea tea"}]}`)
+    assert(ask(fs, "edit_note", [("note", "Ana"), ("old", "tea"), ("new", "x")]).contains("2 times"))
+    assert(ask(fs, "edit_note", [("note", "Ana"), ("old", "tea tea"), ("new", "coffee")]).contains("Ana.md"))
+    assert(ask(fs, "append_to_note", [("note", "Ana"), ("text", "- more")]).contains("Ana.md"))
+    assert_eq(fs.read("Ana.md"), Ok("coffee\n- more\n"))
+    assert_eq(ask(fs, "move_note", [("note", "Ana"), ("to", "people/Ana B.md")]), `{"path":"people/Ana B.md","links_changed_in":["work/plan.md"]}`)
+    assert_eq(fs.read("work/plan.md"), Ok("# Plan\ncall [[Ana B]]\n"))
+    assert_eq(ask(fs, "read_note", [("note", "Ana B")]), `{"path":"people/Ana B.md","text":"coffee\n- more\n"}`)
+    assert(ask(fs, "read_note", [("note", "none")]).starts_with("error"))
+}

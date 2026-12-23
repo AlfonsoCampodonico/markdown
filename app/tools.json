@@ -1,0 +1,201 @@
+[
+  {
+    "name": "list_notes",
+    "description": "List the notes and folders, by their paths from the notes' folder.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "folder": {
+          "type": "string",
+          "description": "Only what is under this folder. Default: everything."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "read_note",
+    "description": "Read a note's Markdown, with its path.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "note": {
+          "type": "string",
+          "description": "The note's path from the notes' folder, such as work/plan.md, or its name alone."
+        }
+      },
+      "required": [
+        "note"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "search_notes",
+    "description": "Find notes that have every word of the query in their text or name. Gives each note's path, how often the words come, and the first line with them. A tag is found as #tag.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "The words, in any case."
+        },
+        "limit": {
+          "type": "integer",
+          "description": "The most notes to return. Default: 50."
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "get_backlinks",
+    "description": "List the notes that link to a note, with the lines that do.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "note": {
+          "type": "string",
+          "description": "The note's path from the notes' folder, such as work/plan.md, or its name alone."
+        }
+      },
+      "required": [
+        "note"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "create_note",
+    "description": "Create a note. Fails if there is one at that path. Folders that are missing are made.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Where it goes, such as work/plan.md."
+        },
+        "text": {
+          "type": "string",
+          "description": "Its Markdown."
+        }
+      },
+      "required": [
+        "path",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "openWorldHint": false,
+      "destructiveHint": false
+    }
+  },
+  {
+    "name": "edit_note",
+    "description": "Replace one piece of a note's text. Fails if `old` is not in the note exactly once, so include enough of what is around it.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "note": {
+          "type": "string",
+          "description": "The note's path from the notes' folder, such as work/plan.md, or its name alone."
+        },
+        "old": {
+          "type": "string",
+          "description": "The text to replace, exactly as the note has it."
+        },
+        "new": {
+          "type": "string",
+          "description": "What goes in its place; empty to delete it."
+        }
+      },
+      "required": [
+        "note",
+        "old",
+        "new"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "openWorldHint": false,
+      "destructiveHint": true
+    }
+  },
+  {
+    "name": "append_to_note",
+    "description": "Add Markdown to the end of a note, on a line of its own.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "note": {
+          "type": "string",
+          "description": "The note's path from the notes' folder, such as work/plan.md, or its name alone."
+        },
+        "text": {
+          "type": "string",
+          "description": "What to add."
+        }
+      },
+      "required": [
+        "note",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "openWorldHint": false,
+      "destructiveHint": false
+    }
+  },
+  {
+    "name": "move_note",
+    "description": "Rename a note or move it to another folder. Links to it in other notes are changed to follow it.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "note": {
+          "type": "string",
+          "description": "The note's path from the notes' folder, such as work/plan.md, or its name alone."
+        },
+        "to": {
+          "type": "string",
+          "description": "Its new path, such as archive/plan.md."
+        }
+      },
+      "required": [
+        "note",
+        "to"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "openWorldHint": false,
+      "destructiveHint": false
+    }
+  }
+]
