@@ -1,6 +1,6 @@
-// How wide the platform's letters are. The `ui` module draws text but does
-// not measure it, so page/widths.txt holds what mac/widths.swift measured
-// on a Mac.
+// How wide the letters are: the Mac's, and those of Limen Mono (fonts/), which
+// notes are drawn in. The `ui` module draws text but does not measure it, so
+// page/widths.txt holds what mac/widths.swift measured on a Mac.
 use page/marks
 
 pub struct Fonts {
@@ -10,8 +10,9 @@ pub struct Fonts {
     // for each face, how much wider two ASCII letters are beside each other
     // than apart, at 128 times the first and the second
     pairs: List[List[Int]],
-    // every letter of the fixed-width font
-    code: Int,
+    // the fixed-width font's, one more than each; 0 for a letter it lacks,
+    // which the Mac draws in its own font
+    code: List[Int],
     // letters are a little wider at small sizes than at large ones: sizes,
     // and thousandths of the table's widths
     sizes: List[(Float, Float)],
@@ -19,13 +20,17 @@ pub struct Fonts {
 
 pub fn load() -> Fonts { read(embed("widths.txt")) }
 
-// Lines of `FACE FIRST WIDTH...`, `pair FACE LETTER SECOND MORE...`, `code WIDTH` and `size SIZE SCALE`.
+// Lines of `FACE FIRST WIDTH...`, `pair FACE LETTER SECOND MORE...`, `code FIRST LAST WIDTH` and `size SIZE SCALE`.
 fn read(table: Str) -> Fonts {
-    let mut f = Fonts { faces: [[], [], [], []], pairs: [[], [], [], []], code: 600, sizes: [] }
+    let mut f = Fonts { faces: [[], [], [], []], pairs: [[], [], [], []], code: [], sizes: [] }
     for line in table.lines() {
         let words = line.split(" ")
         match words {
-            ["code", w] => { f.code = w.parse_int() ?? 600 },
+            ["code", first, last, w] => {
+                let (from, to) = (first.parse_int() ?? 0, last.parse_int() ?? 0)
+                while f.code.len() <= to { f.code.push(0) }
+                for c in from..<to + 1 { f.code[c] = 1 + (w.parse_int() ?? 0) }
+            },
             ["pair", face, letter, ..rest] => if let Some(i) = face.parse_int() && let Some(a) = letter.parse_int() {
                 if f.pairs[i].is_empty() { f.pairs[i] = (0..<128 * 128).map(|_| 0) }
                 let mut second = 0
@@ -73,14 +78,9 @@ fn scale(self: Fonts, size: Float) -> Float {
 }
 
 pub fn width(self: Fonts, text: Str, size: Float, look: marks.Look) -> Float {
+    // the fixed-width font's letters are as wide at every size
+    let mut fixed = 0
     let mut n = 0
-    if look.code {
-        for b in text.bytes() {
-            // one for each code point
-            if b < 128 || b >= 192 { n = n + self.code }
-        }
-        return n.to_float() * size / 1000.0
-    }
     let face = (if look.bold { 1 } else { 0 }) + (if look.italic { 2 } else { 0 })
     let table = self.faces[face]
     let pairs = self.pairs[face]
@@ -91,7 +91,7 @@ pub fn width(self: Fonts, text: Str, size: Float, look: marks.Look) -> Float {
         if b < 128 {
             c = b
             left = 0
-            if before > 0 { n = n + (pairs.get(before * 128 + b) ?? 0) }
+            if before > 0 && !look.code { n = n + (pairs.get(before * 128 + b) ?? 0) }
             before = b
         } else if b < 192 {
             before = 0
@@ -108,21 +108,27 @@ pub fn width(self: Fonts, text: Str, size: Float, look: marks.Look) -> Float {
             left = 3
         }
         if left == 0 {
-            let w = table.get(c) ?? 0
-            n = n + (if w > 0 { w } else { guess(c) })
+            let own = if look.code { self.code.get(c) ?? 0 } else { 0 }
+            if own > 0 {
+                fixed = fixed + own - 1
+            } else {
+                let w = table.get(c) ?? 0
+                n = n + (if w > 0 { w } else { guess(c) })
+            }
         }
     }
-    n.to_float() * self.scale(size) * size / 1_000_000.0
+    fixed.to_float() * size / 1000.0 + n.to_float() * self.scale(size) * size / 1_000_000.0
 }
 
 test "widths" {
-    let f = read("0 65 500 600\ncode 620\nsize 10 1000\nsize 20 900")
+    let f = read("0 65 500 600\ncode 65 233 620\nsize 10 1000\nsize 20 900")
     assert_eq(f.width("AB", 10.0, marks.plain()), 11.0)
     assert_eq(f.width("A", 20.0, marks.plain()), 9.0)
     assert_eq(f.width("A", 15.0, marks.plain()), 7.125)
     assert_eq(f.width("é日", 10.0, marks.plain()), 16.4)
-    assert_eq(f.width("é日", 10.0, { marks.plain() with code: true }), 12.4)
-    let g = read("0 65 500 600\npair 0 65 66 -50 67 10\ncode 620")
+    assert_eq(f.width("é日", 10.0, { marks.plain() with code: true }), 16.2)
+    assert_eq(f.width("AB", 20.0, { marks.plain() with code: true }), 24.8)
+    let g = read("0 65 500 600\npair 0 65 66 -50 67 10")
     assert_eq(g.width("AB", 10.0, marks.plain()), 10.5)
     assert_eq(g.width("AéB", 10.0, marks.plain()), 17.4)
 }

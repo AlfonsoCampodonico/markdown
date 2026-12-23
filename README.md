@@ -10,11 +10,18 @@ It opens a folder of plain `.md` files. The text is on the left and its page is 
 - **Links between notes**: `[[Note]]`, `[[Note#Heading]]` and `[[Note|shown text]]`. Each page ends with the notes that link to it, and renaming a note changes the links to it.
 - **Markdown**: CommonMark's headings, lists, quotes, code, links and emphasis, with tables, to-do boxes you can click, callouts (`> [!tip]`), `==highlights==`, `~~strikethrough~~` and `#tags`.
 - **LaTeX** between `$` or `$$`: fractions, roots, scripts, sums and integrals, matrices, cases, aligned lines, accents and Greek. A command it does not know shows as it is written.
+- **Its own font**: notes and code are in Limen Mono, a monospaced font that comes with the app.
 - **Files stay yours**: a note is saved half a second after you stop typing. When another program changes a note you are also changing, both texts are kept. Deleted notes go to `.trash` in the folder.
 
 ## Install
 
-Pull requests and `main` build `Markdown.app` on a Mac: open the latest [mac run](https://github.com/AlfonsoCampodonico/markdown/actions/workflows/mac.yml) and download **Markdown.app**. It has no Apple developer signature, so macOS stops it at first. After moving it to Applications, run:
+You need a Mac with Apple silicon and macOS 15 or later.
+
+1. Download the zip from the latest [release](https://github.com/AlfonsoCampodonico/markdown/releases), open it, and move **Markdown** to Applications.
+2. Open it. macOS stops it, because it is not signed with an Apple developer account.
+3. Go to **System Settings > Privacy & Security**, scroll down, and click **Open Anyway**.
+
+Or do steps 2 and 3 in Terminal:
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/Markdown.app
@@ -55,6 +62,7 @@ The window shows an assistant's changes within a second or two.
 | :-- | :-- |
 | `md/` | parses Markdown and LaTeX |
 | `page/` | lays a note out, with the widths of the Mac's letters |
+| `fonts/` | Limen Mono, the app's font |
 | `app/` | the notes on disk, the window, and the MCP server |
 | `bench.lmn` | times opening, typing and searching |
 | `mac/` | the app bundle, its launcher, and what checks them |
@@ -64,3 +72,7 @@ A Limen program holds only what it is granted: the window gets your notes' folde
 ```sh
 sh mac/test.sh path/to/limen      # the tests
 ```
+
+## Licenses
+
+The app is under the [MIT license](LICENSE). Limen Mono is a modified [Iosevka](https://github.com/be5invis/Iosevka), under the [SIL Open Font License](fonts/OFL.md).

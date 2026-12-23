@@ -14,6 +14,11 @@ use ui
 
 fn version() -> Str { "0.1.0" }
 
+// The app's own font, for notes and for code.
+fn letters() -> List[Bytes] {
+    [embed_bytes("fonts/LimenMono-Regular.ttf"), embed_bytes("fonts/LimenMono-Bold.ttf"), embed_bytes("fonts/LimenMono-Italic.ttf"), embed_bytes("fonts/LimenMono-BoldItalic.ttf")]
+}
+
 fn welcome() -> List[(Str, Str)] { [("Welcome.md", embed("samples/Welcome.md")), ("Math.md", embed("samples/Math.md"))] }
 
 // Does what waits for the person or the clipboard, and says what came of it.
@@ -43,6 +48,7 @@ fn main(root: Root) -> Result[(), IoError] {
         mcp.serve(root.stdin, root.stdout, version(), fs)
         return Ok(())
     }
+    ui.code_font(root.ui, letters())?
     let mut notes = vault.load(fs)?
     // an empty folder gets two notes that show what there is
     if notes.notes.is_empty() && notes.folders.is_empty() {

@@ -28,7 +28,7 @@ pub fn set(t: math.Tex, st: Style) -> marks.Box {
         math.Large(s, _) => large(s, st),
         math.Group(xs) => line(xs, st),
         math.Space(em) => marks.space(em * size),
-        math.Unknown(s) => letters(s, { marks.plain() with code: true }, { st with ink: ui.Orange, size: size * 0.9 }),
+        math.Unknown(s) => letters(s, marks.typed(), { st with ink: ui.Orange, size: size * 0.9 }),
         math.Fraction(over, under, ruled) => fraction(over, under, ruled, st),
         math.Root(degree, x) => root(degree, x, st),
         math.Scripts(on, low, high) => scripts(on, low, high, st),
@@ -53,7 +53,7 @@ fn look(f: math.Face) -> marks.Look {
         math.Upright => marks.plain(),
         math.Slanted => { marks.plain() with italic: true },
         math.Heavy => { marks.plain() with bold: true },
-        math.Typed => { marks.plain() with code: true },
+        math.Typed => marks.typed(),
     }
 }
 

@@ -5,6 +5,7 @@ use ui
 pub struct Look {
     pub bold: Bool,
     pub italic: Bool,
+    // in the fixed-width font, as notes and code are; formulas are not
     pub code: Bool,
 }
 
@@ -27,6 +28,8 @@ pub struct Box {
 }
 
 pub fn plain() -> Look { Look { bold: false, italic: false, code: false } }
+
+pub fn typed() -> Look { { plain() with code: true } }
 
 pub fn empty() -> Box { Box { width: 0.0, up: 0.0, down: 0.0, marks: [] } }
 
@@ -62,8 +65,8 @@ pub fn shape(m: Mark) -> ui.Shape {
     match m {
         // the toolkit places text by the middle of its line
         Glyphs(x, y, s, size, look, ink) => {
-            let middle = y - size * 0.3555
-            if look.code { ui.Coded(x, middle, s, size, look.bold, ui.Beside, ink) } else { ui.Lettered(x, middle, s, size, look.bold, look.italic, ui.Beside, ink) }
+            let middle = y - size * (if look.code { 0.38 } else { 0.3555 })
+            if look.code { ui.Coded(x, middle, s, size, look.bold, look.italic, ui.Beside, ink) } else { ui.Lettered(x, middle, s, size, look.bold, look.italic, ui.Beside, ink) }
         },
         Line(points, w, ink) => ui.Stroke(points, w, ink),
         Patch(x, y, w, h, ink) => ui.Box(x, y, w, h, ink),

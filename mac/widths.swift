@@ -1,4 +1,5 @@
-// How wide the Mac's own letters are, as page/widths.txt has them:
+// How wide the Mac's own letters are, and those of the app's font, as
+// page/widths.txt has them, from the repository's top:
 //   swift mac/widths.swift > page/widths.txt
 import AppKit
 
@@ -32,7 +33,19 @@ for face in 0..<4 {
     if !pairs.isEmpty { print("pair", face, i + 0x20, pairs.joined(separator: " ")) }
   }
 }
-print("code", Int((width("xxxxxxxxxx", .monospacedSystemFont(ofSize: size, weight: .regular)) * 100 / size).rounded()))
+// the app's font: its letters, those that follow each other in one line
+let file = try! Data(contentsOf: URL(fileURLWithPath: "fonts/LimenMono-Regular.ttf"))
+let mono = CTFontCreateWithFontDescriptor(CTFontManagerCreateFontDescriptorFromData(file as CFData)!, 1000, nil)
+var run: (first: Int, last: Int, width: Int)?
+for c in 0x20..<0xd800 {
+  var letter = UniChar(c), glyph = CGGlyph(0)
+  guard CTFontGetGlyphsForCharacters(mono, &letter, &glyph, 1) else { continue }
+  let w = Int(CTFontGetAdvancesForGlyphs(mono, .horizontal, &glyph, nil, 1).rounded())
+  if let r = run, r.last == c - 1, r.width == w { run!.last = c; continue }
+  if let r = run { print("code", r.first, r.last, r.width) }
+  run = (c, c, w)
+}
+if let r = run { print("code", r.first, r.last, r.width) }
 let words = "The quick brown fox jumps over the lazy dog 0123456789"
 let own = width(words, .systemFont(ofSize: size)) / size
 for s in [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 24, 28, 34, 40, 60] {
