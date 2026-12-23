@@ -17,7 +17,7 @@ use app/window
 use page/fonts
 use ui
 
-fn version() -> Str { "0.2.0" }
+fn version() -> Str { "0.3.0" }
 
 // The app's own font, for notes and for code.
 fn letters() -> List[Bytes] {

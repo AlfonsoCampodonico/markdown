@@ -1,13 +1,13 @@
-Markdown is now **Limark**, with a new look and fewer windows in your way.
+Write right on the page, with a calmer window around it.
 
-- New notes and folders are named in the sidebar, not in a second window.
-- Deleting a note or a folder happens at once, and **Undo** brings it back.
-- **⌘O** opens another folder, or a single Markdown file with the folder it is in. **File > Open Recent** has the folders and notes you used last.
-- The app opens as you left it: the note, the folders you had open, the view and the size of the text.
-- Markdown is coloured as you type, in light and dark.
-- The window's title shows the note's name.
+- **You write on the formatted page.** Headings, lists, to-do boxes, tables and formulas look finished as you type, and the signs of Markdown show only where you are writing. Your notes stay plain `.md` files. **⌘2** shows the Markdown.
+- **Select some words** for a bar with headings, bold, italic, code, links and lists. Type **/** to add a heading, a table, a formula and more, and **[[** to pick a note to link to.
+- **Several folders at once**: **File > Add Folder** opens one beside the others.
+- **Assistants**: **File > Assistants** connects Claude Desktop, Claude Code or another app, and you choose which folders they reach.
+- **A new sidebar**: favorites (**⌘D**) on top, a section for each folder, and an icon and color for a note, from the **…** menu.
+- **⌘K** goes to a note.
 
-Coming from 0.1.0: Limark opens the folder you already chose. Delete the old Markdown app, and if an assistant uses its MCP server, change its path to `/Applications/Limark.app/Contents/MacOS/Limark`.
+Coming from 0.2.0: your folder, notes and settings stay as they are. Only the folder you had open stays shared with assistants.
 
 ## Install
 
@@ -25,7 +25,6 @@ Notes are plain `.md` files that the app saves as you type, so try it on a copy 
 
 - Pictures show as their description.
 - Clicking a web link copies its address.
-- The spell checker underlines LaTeX commands.
 - With the app open, logging out may take a second try.
 
 Tell us what breaks in [Issues](https://github.com/AlfonsoCampodonico/markdown/issues).

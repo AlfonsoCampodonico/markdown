@@ -49,6 +49,8 @@ pub struct App {
     pub shown: Map[Str, Bool],
     pub folder: Str,
     pub search: Str,
+    // how often a note was to be looked for
+    pub sought: Int,
     pub found: List[vault.Found],
     pub mode: Mode,
     pub size: Float,
@@ -106,6 +108,7 @@ pub fn launch(v: vault.Vault, f: fonts.Fonts) -> App {
         shown: map(),
         folder: "",
         search: "",
+        sought: 0,
         found: [],
         mode: Paged,
         size: usual(),

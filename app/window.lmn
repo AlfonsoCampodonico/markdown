@@ -197,6 +197,8 @@ fn menus(a: state.App) -> List[ui.Menu[Msg]] {
             item("New Note", "N", "new"),
             item("New Folder", "shift+N", "new-folder"),
             ui.Line,
+            // with words selected the key makes a link of them
+            item("Go to Note…", if a.from < a.to { "" } else { "K" }, "seek"),
             when(known, item("Open…", "O", "choose")),
             when(known, item("Add Folder…", "alt+O", "add")),
             when(!a.others.is_empty() || a.recent.len() > 1, ui.Submenu(ui.Menu("Open Recent", a.recent.filter(|p| a.open != Some(p)).map(|p| ui.Item(vault.title(p), "", Visit(p))) + [ui.Line] + a.others.map(|p| ui.Item(shown_home(p), "", Go(p)))))),
@@ -230,7 +232,7 @@ fn menus(a: state.App) -> List[ui.Menu[Msg]] {
             format("Code", "E", "code"),
             format("Formula", "shift+M", "formula"),
             ui.Line,
-            format("Link", "K", "link"),
+            format("Link", if a.from < a.to { "K" } else { "" }, "link"),
             format("Link to a Note", "shift+K", "wiki"),
             ui.Line,
             format("Heading 1", "alt+1", "h1"),
@@ -369,7 +371,7 @@ pub fn view(a: state.App) -> ui.Node[Msg] {
     let undo = if a.gone.is_some() { [ui.Button("Undo", Do("restore"))] } else { [] }
     let main = if a.told == "" { body } else { ui.Column([ui.Grow(body), ui.Row([ui.Grow(ui.Label(a.told))] + undo + [ui.IconButton(ui.Cross, "Dismiss", Do("ok"))])]) }
     let all = rows(a)
-    let side = ui.Sidebar(places(a), index_of(all, a.open), |i| Pick(i), ui.Searched(a.search, "Search", |s| Search(s), main))
+    let side = ui.Sidebar(places(a), index_of(all, a.open), |i| Pick(i), ui.Searched(a.search, "Search ⌘K", |s| Search(s), ui.Searching(a.sought, main)))
     let named = match a.naming {
         Some((p, s)) if index_of(all, Some(p)) >= 0 => ui.Naming(index_of(all, Some(p)), s, |s| Named(s), side),
         _ => side,
@@ -499,6 +501,7 @@ fn command(mut a: state.App, id: Str) {
         "choose" => a.tasks.push(state.Tell(desk.Choose)),
         "add" => a.tasks.push(state.Tell(desk.Add)),
         "restore" => a.restore(),
+        "seek" => { a.sought = a.sought + 1 },
         "favorite" => a.favor(),
         "connect-desktop" => a.tasks.push(state.Tell(desk.Connect("desktop"))),
         "connect-code" => a.tasks.push(state.Tell(desk.Connect("code"))),
@@ -642,7 +645,7 @@ test "pressing links, tags and boxes" {
     assert(t.state.text().ends_with("- [x] do"))
     press(mut t, layout.Tag("home"))
     assert_eq(t.state.search, "#home")
-    assert(t.enter("Search", ""))
+    assert(t.enter("Search ⌘K", ""))
     press(mut t, layout.Note("b", ""))
     assert_eq(t.state.open, Some("work/b.md"))
     assert(t.click("Back"))
@@ -658,7 +661,7 @@ test "the tree and the search" {
     assert(!t.choose("Notes"))
     assert(t.choose("b"))
     assert_eq(t.state.open, Some("work/b.md"))
-    assert(t.enter("Search", "do"))
+    assert(t.enter("Search ⌘K", "do"))
     assert(t.choose("a"))
     assert_eq(t.state.open, Some("a.md"))
 }
