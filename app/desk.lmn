@@ -11,7 +11,9 @@ pub struct Seen {
     pub recent: List[Str],
     pub favorites: List[Str],
     pub shown: List[Str],
-    pub mode: Str,
+    // how a note is shown; until 0.3.0 this was `mode`, which had two panes for
+    // whoever had not chosen, and is left out
+    pub view: Str,
     pub size: Float,
 }
 
@@ -70,7 +72,7 @@ pub fn start(s: Str) -> Start {
     let seen = match v.get("seen") {
         Some(json.Obj(f)) => {
             let o = json.Obj(f)
-            Some(Seen { open: str(o.get("open")), recent: all(o.get("recent")), favorites: all(o.get("favorites")), shown: all(o.get("shown")), mode: str(o.get("mode")), size: o.get("size").flat_map(|x| x.as_num()) ?? 0.0 })
+            Some(Seen { open: str(o.get("open")), recent: all(o.get("recent")), favorites: all(o.get("favorites")), shown: all(o.get("shown")), view: str(o.get("view")), size: o.get("size").flat_map(|x| x.as_num()) ?? 0.0 })
         },
         _ => None,
     }
@@ -87,12 +89,13 @@ pub fn name(p: Str) -> Str {
 }
 
 test "what is kept comes back" {
-    let seen = Seen { open: "a \"b\".md", recent: ["a.md"], favorites: ["b.md"], shown: ["d"], mode: "both", size: 14.0 }
+    let seen = Seen { open: "a \"b\".md", recent: ["a.md"], favorites: ["b.md"], shown: ["d"], view: "both", size: 14.0 }
     let said = line(Keep(seen))
     assert(said.starts_with("keep \{") && !said.contains("\n"))
     let s = start("\{\"open\":[\{\"name\":\"x\",\"path\":\"/n/x\",\"shared\":true\}],\"folders\":[\"/n/x\",\"/n/y\",3],\"seen\":{said.slice(5, said.len())}\}")
     assert_eq((s.homes, s.folders, s.seen), ([Home { name: "x", path: "/n/x", shared: true }], ["/n/y"], Some(seen)))
     assert_eq(start("").seen, None)
+    assert_eq(start("\{\"seen\":\{\"mode\":\"both\"\}\}").seen?.view, Some(""))
     assert_eq(start("\{\"seen\":\{\"size\":\"x\"\}\}").seen?.size, Some(0.0))
     assert_eq((line(Close("/a")), line(Share("/a", false))), ("close \"/a\"", "keep-private \"/a\""))
     assert_eq((name("/a/b c"), name("/")), ("b c", "/"))

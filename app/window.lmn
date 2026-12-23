@@ -358,7 +358,7 @@ pub fn view(a: state.App) -> ui.Node[Msg] {
     let page = ui.Canvas(board(a), "The page", [], |i| Hear(i))
     let body = match a.open {
         Some(p) if a.mode == state.Paged => {
-            let page = { ui.draft(p, a.text(), a.from, a.to) with looks: a.form.looks, blocks: a.form.blocks, size: a.size, measure: a.page_width() }
+            let page = { ui.draft(p, a.text(), a.from, a.to) with looks: a.form.looks, blocks: a.form.blocks, size: a.size, measure: a.page_width(), hint: "Write, or type / for headings, lists and more" }
             ui.Page(page, "The note’s text", |s, from, to| Wrote(s, from, to), |at| Led(at))
         },
         Some(p) if a.mode != state.Reading => {

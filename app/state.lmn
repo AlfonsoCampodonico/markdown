@@ -160,7 +160,7 @@ pub fn begin(mut self: App, s: desk.Start) {
     (self.homes, self.others) = (s.homes, s.folders)
     let Some(seen) = s.seen else { return }
     for m in [Paged, Writing, Both, Reading] {
-        if mode_name(m) == seen.mode { self.mode = m }
+        if mode_name(m) == seen.view { self.mode = m }
     }
     if seen.size >= 10.0 && seen.size <= 30.0 { self.size = seen.size }
     self.shown = map(seen.shown.map(|f| (self.inner(f), true)))
@@ -189,7 +189,7 @@ fn inner(self: App, p: Str) -> Str {
 }
 
 pub fn seen(self: App) -> desk.Seen {
-    desk.Seen { open: self.open.map(|p| self.whole(p)) ?? "", recent: self.recent.map(|p| self.whole(p)), favorites: self.favorites.map(|p| self.whole(p)), shown: self.shown.entries().filter(|e| e.1).map(|e| self.whole(e.0)).sort(), mode: mode_name(self.mode), size: self.size }
+    desk.Seen { open: self.open.map(|p| self.whole(p)) ?? "", recent: self.recent.map(|p| self.whole(p)), favorites: self.favorites.map(|p| self.whole(p)), shown: self.shown.entries().filter(|e| e.1).map(|e| self.whole(e.0)).sort(), view: mode_name(self.mode), size: self.size }
 }
 
 // Those that are there stay where they are, so that none moves under the
