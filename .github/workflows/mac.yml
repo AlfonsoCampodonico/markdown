@@ -23,6 +23,7 @@ jobs:
         with:
           repository: AlfonsoCampodonico/limen-lang
           path: _build/limen-lang
+          ref: claude/project-thread-4ryp1n
       - name: Which Limen
         id: limen
         run: echo "sha=$(git -C _build/limen-lang rev-parse HEAD)" >> "$GITHUB_OUTPUT"
@@ -53,10 +54,10 @@ jobs:
           key: ${{ steps.had.outputs.cache-primary-key }}
       - name: Tests
         run: sh mac/test.sh _build/limen-lang/_build/limen
-      - name: Markdown.app
+      - name: Limark.app
         run: |
           sh mac/build.sh _build/limen-lang/_build/limen
-          ditto -c -k --keepParent dist/Markdown.app dist/Markdown.zip
+          ditto -c -k --keepParent dist/Limark.app dist/Limark.zip
       - name: The app's MCP server
         run: sh mac/try-mcp.sh
       - name: The window at work
@@ -78,8 +79,8 @@ jobs:
           path: _build/pictures
       - uses: actions/upload-artifact@v4
         with:
-          name: Markdown.app
-          path: dist/Markdown.zip
+          name: Limark.app
+          path: dist/Limark.zip
   release:
     needs: mac
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -100,10 +101,10 @@ jobs:
       - uses: actions/download-artifact@v4
         if: steps.version.outputs.out != 'yes'
         with:
-          name: Markdown.app
+          name: Limark.app
       - name: Release it
         if: steps.version.outputs.out != 'yes'
         run: |
           v=${{ steps.version.outputs.v }}
-          mv Markdown.zip "Markdown-$v.zip"
-          gh release create "v$v" "Markdown-$v.zip" --target "$GITHUB_SHA" --title "Markdown $v" --notes-file mac/release.md --prerelease
+          mv Limark.zip "Limark-$v.zip"
+          gh release create "v$v" "Limark-$v.zip" --target "$GITHUB_SHA" --title "Limark $v" --notes-file mac/release.md --prerelease

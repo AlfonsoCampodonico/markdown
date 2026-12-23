@@ -1,4 +1,4 @@
-# markdown
+# Limark
 
 A native Markdown editor for macOS, written in [Limen](https://github.com/AlfonsoCampodonico/limen-lang).
 
@@ -6,7 +6,8 @@ A native Markdown editor for macOS, written in [Limen](https://github.com/Alfons
 
 It opens a folder of plain `.md` files. The text is on the left and its page is on the right, drawn as you type.
 
-- **Folders and notes** in the sidebar, with search over every note.
+- **Folders and notes** in the sidebar, with search over every note. A new note or folder is named right there, and deleting one can be undone.
+- **Any folder**: open another with ⌘O, or go back to one in **File > Open Recent**. Each comes back as you left it, with the note you had open and your recent notes on top.
 - **Links between notes**: `[[Note]]`, `[[Note#Heading]]` and `[[Note|shown text]]`. Each page ends with the notes that link to it, and renaming a note changes the links to it.
 - **Markdown**: CommonMark's headings, lists, quotes, code, links and emphasis, with tables, to-do boxes you can click, callouts (`> [!tip]`), `==highlights==`, `~~strikethrough~~` and `#tags`.
 - **LaTeX** between `$` or `$$`: fractions, roots, scripts, sums and integrals, matrices, cases, aligned lines, accents and Greek. A command it does not know shows as it is written.
@@ -17,36 +18,36 @@ It opens a folder of plain `.md` files. The text is on the left and its page is 
 
 You need a Mac with Apple silicon and macOS 15 or later.
 
-1. Download the zip from the latest [release](https://github.com/AlfonsoCampodonico/markdown/releases), open it, and move **Markdown** to Applications.
+1. Download the zip from the latest [release](https://github.com/AlfonsoCampodonico/markdown/releases), open it, and move **Limark** to Applications.
 2. Open it. macOS stops it, because it is not signed with an Apple developer account.
 3. Go to **System Settings > Privacy & Security**, scroll down, and click **Open Anyway**.
 
 Or do steps 2 and 3 in Terminal:
 
 ```sh
-xattr -dr com.apple.quarantine /Applications/Markdown.app
+xattr -dr com.apple.quarantine /Applications/Limark.app
 ```
 
-The app asks for a folder the first time. Hold **Option** while it opens to choose another.
+The app asks for a folder the first time. Version 0.1.0 was called Markdown: Limark opens the folder you had in it, and you can delete the old app. If an assistant uses it, give it the new path below.
 
 To build it yourself, with Xcode's command line tools and a Limen built from its `main` branch:
 
 ```sh
-sh mac/build.sh path/to/limen     # makes dist/Markdown.app
+sh mac/build.sh path/to/limen     # makes dist/Limark.app
 ```
 
 ## For assistants (MCP)
 
-The app is also a [Model Context Protocol](https://modelcontextprotocol.io) server for the folder it opens. Assistants can read, search, create, edit and move notes. They can't delete them.
+Limark is also a [Model Context Protocol](https://modelcontextprotocol.io) server for the folder it opens. Assistants can read, search, create, edit and move notes. They can't delete them.
 
 ```sh
-claude mcp add notes -- /Applications/Markdown.app/Contents/MacOS/Markdown mcp
+claude mcp add notes -- /Applications/Limark.app/Contents/MacOS/Limark mcp
 ```
 
 Or, in a client's JSON settings:
 
 ```json
-{ "mcpServers": { "notes": { "command": "/Applications/Markdown.app/Contents/MacOS/Markdown", "args": ["mcp"] } } }
+{ "mcpServers": { "notes": { "command": "/Applications/Limark.app/Contents/MacOS/Limark", "args": ["mcp"] } } }
 ```
 
 The window shows an assistant's changes within a second or two.
@@ -67,7 +68,7 @@ The window shows an assistant's changes within a second or two.
 | `bench.lmn` | times opening, typing and searching |
 | `mac/` | the app bundle, its launcher, and what checks them |
 
-A Limen program holds only what it is granted: the window gets your notes' folder, its window, file dialogs and the clipboard, and the MCP server gets the folder alone. Neither can use the network.
+A Limen program holds only what it is granted: the window gets your notes' folder, its window, file dialogs and the clipboard, and the MCP server gets the folder alone. Neither can use the network. To open another folder, a small helper outside the sandbox (`mac/launch.m`) shows the panel and starts the app again with what you chose.
 
 ```sh
 sh mac/test.sh path/to/limen      # the tests

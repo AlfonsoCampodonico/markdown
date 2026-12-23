@@ -1,0 +1,168 @@
+// The colours of a note's text while it is written: which part is what, so
+// that the signs stand back and the headings stand out.
+use text
+
+pub enum Part {
+    // signs that the page does not show, quotes and tags
+    Sign,
+    Title,
+    Code,
+    Formula,
+    Link,
+}
+
+// The parts in order, each from a byte up to another. What is in none is
+// plain text.
+pub fn parts(s: Str) -> List[(Int, Int, Part)] {
+    let mut out: List[(Int, Int, Part)] = []
+    // the sign that ends the block of code or the formula it is in
+    let mut fence = ""
+    let mut at = 0
+    for line in s.split("\n") {
+        let end = at + line.len()
+        let t = line.trim()
+        let sign = t.slice(0, 3)
+        if fence != "" {
+            let over = if fence == "$$" { t.ends_with("$$") } else { sign == fence }
+            put(mut out, at, end, if fence == "$$" { Formula } else if over { Sign } else { Code })
+            if over { fence = "" }
+        } else if sign == "```" || sign == "~~~" {
+            fence = sign
+            put(mut out, at, end, Sign)
+        } else if t.starts_with("$$") {
+            if t.len() < 4 || !t.ends_with("$$") { fence = "$$" }
+            put(mut out, at, end, Formula)
+        } else if is_title(t) {
+            put(mut out, at, end, Title)
+        } else {
+            let b = line.bytes()
+            let i = lead(b)
+            put(mut out, at, at + i, Sign)
+            within(line, b, i, at, mut out)
+        }
+        at = end + 1
+    }
+    out
+}
+
+fn put(mut out: List[(Int, Int, Part)], from: Int, to: Int, p: Part) {
+    if to > from { out.push((from, to, p)) }
+}
+
+fn is_title(t: Str) -> Bool {
+    let mut n = 0
+    let b = t.bytes()
+    while b.get(n) == Some(35) { n = n + 1 }
+    n > 0 && n < 7 && b.get(n) == Some(32)
+}
+
+// How many bytes the signs of a quote, a list and a box take at the start of
+// a line.
+fn lead(b: List[Int]) -> Int {
+    let mut i = 0
+    while b.get(i) == Some(32) || b.get(i) == Some(9) || b.get(i) == Some(62) { i = i + 1 }
+    let mut e = i
+    if b.get(e) == Some(45) || b.get(e) == Some(42) || b.get(e) == Some(43) {
+        e = e + 1
+    } else {
+        while (b.get(e) ?? 0) >= 48 && (b.get(e) ?? 0) <= 57 { e = e + 1 }
+        if e == i || b.get(e) != Some(46) && b.get(e) != Some(41) { return i }
+        e = e + 1
+    }
+    if b.get(e) != Some(32) { return i }
+    // `[ ]` or `[x]`
+    if b.get(e + 1) == Some(91) && b.get(e + 3) == Some(93) && b.get(e + 4) == Some(32) { return e + 4 }
+    e
+}
+
+// Where `sign` is next in the line, from `i` on.
+fn next(line: Str, i: Int, sign: Str) -> Option[Int] { line.slice(i, line.len()).index_of(sign).map(|n| i + n) }
+
+fn is_edge(c: Int) -> Bool { text.is_space(c) || c == 0 || c == 40 || c == 44 }
+
+fn within(line: Str, b: List[Int], first: Int, at: Int, mut out: List[(Int, Int, Part)]) {
+    let mut i = first
+    while i < b.len() {
+        let c = b[i]
+        let two = line.slice(i, i + 2)
+        let before = if i > 0 { b[i - 1] } else { 0 }
+        i = match c {
+            // what is written after it stands for itself
+            92 => i + 2,
+            96 => {
+                let mut n = i
+                while b.get(n) == Some(96) { n = n + 1 }
+                match next(line, n, line.slice(i, n)) {
+                    Some(e) => {
+                        put(mut out, at + i, at + e + n - i, Code)
+                        e + n - i
+                    },
+                    None => n,
+                }
+            },
+            36 => match next(line, i + 1, "$") {
+                // `$5 and $6` are prices
+                Some(e) if e > i + 1 && !text.is_space(b[i + 1]) && !text.is_space(b[e - 1]) => {
+                    put(mut out, at + i, at + e + 1, Formula)
+                    e + 1
+                },
+                _ => i + 1,
+            },
+            91 => {
+                let (ends, more) = if two == "[[" { ("]]", 2) } else { ("](", 1) }
+                match next(line, i + more, ends) {
+                    Some(e) => {
+                        let to = if more == 2 { Some(e + 1) } else { next(line, e, ")") }
+                        match to {
+                            Some(z) => {
+                                put(mut out, at + i, at + (if more == 2 { z + 1 } else { e + 1 }), Link)
+                                if more == 1 { put(mut out, at + e + 1, at + z + 1, Sign) }
+                                z + 1
+                            },
+                            None => i + 1,
+                        }
+                    },
+                    None => i + 1,
+                }
+            },
+            // a tag has a letter in it
+            35 if is_edge(before) => {
+                let mut e = i + 1
+                while e < b.len() && !is_edge(b[e]) && b[e] != 35 && b[e] != 41 && b[e] != 46 && b[e] != 59 { e = e + 1 }
+                if e > i + 1 && (b[i + 1] >= 58 || b[i + 1] == 45) { put(mut out, at + i, at + e, Sign) }
+                e
+            },
+            104 if is_edge(before) && (line.slice(i, i + 7) == "http://" || line.slice(i, i + 8) == "https://") => {
+                let mut e = i
+                while e < b.len() && !is_edge(b[e]) && b[e] != 41 { e = e + 1 }
+                put(mut out, at + i, at + e, Link)
+                e
+            },
+            42 | 126 | 61 => {
+                let mut e = i + 1
+                while b.get(e) == Some(c) { e = e + 1 }
+                if c == 42 || e == i + 2 { put(mut out, at + i, at + e, Sign) }
+                e
+            },
+            _ => i + 1,
+        }
+    }
+}
+
+fn named(s: Str) -> List[(Str, Part)] { parts(s).map(|p| (s.slice(p.0, p.1), p.2)) }
+
+test "a line's signs" {
+    assert_eq(named("# é\n#no\n> - [x] a **b** é"), [("# é", Title), ("#no", Sign), ("> - [x]", Sign), ("**", Sign), ("**", Sign)])
+    assert_eq(named("12. x\n- \n-x\n2024"), [("12.", Sign), ("-", Sign)])
+}
+
+test "links, tags, code and formulas" {
+    assert_eq(named("see [[a|b]] [x](u) `c` $y$ #t, https://e.org."), [("[[a|b]]", Link), ("[x]", Link), ("(u)", Sign), ("`c`", Code), ("$y$", Formula), ("#t", Sign), ("https://e.org.", Link)])
+    assert_eq(named("$5 and $6, \\`a` [b] 1 * 2 a=b #1"), [("*", Sign)])
+}
+
+test "blocks" {
+    assert_eq(named("```sh\n# x\n```\n$$\n\\a\n$$\n$$b$$\nc"), [("```sh", Sign), ("# x", Code), ("```", Sign), ("$$", Formula), ("\\a", Formula), ("$$", Formula), ("$$b$$", Formula)])
+    // one that has no end yet
+    assert_eq(named("~~~\na"), [("~~~", Sign), ("a", Code)])
+}
