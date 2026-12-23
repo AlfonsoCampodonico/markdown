@@ -1,10 +1,12 @@
 # Welcome
 
-This folder holds your notes, each one a plain Markdown file. Write on the left, and read the page on the right. **Command-1**, **2** and **3** show the text, both, or the page.
+This folder holds your notes, each one a plain Markdown file. Write right on the page: the signs of Markdown show only where you are writing. **Command-2** shows them all, and **Command-1** is this page again.
+
+Type `/` for headings, lists, tables and more, or select some words to see what can be done to them.
 
 ## Links between notes
 
-Type `[[` and a note's name to link to it, as in [[Math]]. A link to a note that is not there yet makes it when you click it, and [[Math#Matrices|a link can go to a heading]]. The notes that link to the one you are reading are listed at its end.
+Type `[[` and pick a note to link to it, as in [[Math]]. A link to a note that is not there yet makes it when you click it, and [[Math#Matrices|a link can go to a heading]]. The notes that link to the one you are reading are listed at its end.
 
 Tags such as #idea and #work/plans are found by clicking them.
 
@@ -23,7 +25,8 @@ Tags such as #idea and #work/plans are found by clicking them.
 | :-- | :-- |
 | Command-N | makes a note |
 | Command-B, I, E | **bold**, *italic*, `code` |
-| Command-K | makes a [link](https://commonmark.org) |
+| Command-K | goes to a note, or makes a [link](https://commonmark.org) of the words selected |
+| Command-D | keeps the note in Favorites |
 
 ```sh
 # code keeps its spaces

@@ -38,9 +38,9 @@ drive() {
 }
 
 mode=$(defaults read -g AppleInterfaceStyle 2> /dev/null || echo Light)
-# the first note; a new one, named in the sidebar; typing in it; the page
+# the first note on its page; a new one, named in the sidebar; typing in it; the page
 # alone; a folder; and the note in the trash, with Undo
-drive work "1500 p;1600 b3;2600 p;2700 yPlans;3500 te0 # typed é ;5000 p;5100 b8;5900 p;6000 b7;6500 mNew Folder;7300 yWork;8100 mNew Note;8900 yDeep;9700 p;9800 mDelete Note;10800 p;11800 q"
+drive work "1500 p;1600 mNew Note;2600 p;2700 yPlans;3500 te0 # typed é ;5000 p;5100 mReading;5900 p;6000 mPage;6500 mNew Folder;7300 yWork;8100 mNew Note;8900 yDeep;9700 p;9800 mDelete Note;10800 p;11800 q"
 grep -q "typed é" "$notes/Plans.md"
 [ -d "$notes/Work" ] && [ ! -e "$notes/Work/Deep.md" ] && [ ! -e "$notes/Deep.md" ]
 if [ "$CI" ]; then
@@ -84,7 +84,7 @@ P
   sleep 6
   screencapture -x "$pics/app-other.png" || true
   pgrep -fl limark-notes
-  "$PWD/dist/Limark.app/Contents/MacOS/Limark" --folder
+  "$PWD/dist/Limark.app/Contents/MacOS/Limark" --folders
   # it closes its window first, and says that it did not quit at once
   osascript -e 'tell application "Limark" to quit' || true
   sleep 2

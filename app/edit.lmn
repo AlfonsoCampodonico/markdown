@@ -46,6 +46,18 @@ pub fn around(d: Draft, open: Str, close: Str) -> Draft {
     Draft { text: s.slice(0, from) + open + inner + close + s.slice(to, s.len()), from: from + a, to: to + a }
 }
 
+// Whether `sign` is around what is selected, so that `around` takes it away.
+pub fn is_around(d: Draft, open: Str, close: Str) -> Bool {
+    d.from < d.to && around(d, open, close).text.len() < d.text.len()
+}
+
+// Whether every line selected starts with `sign`.
+pub fn is_started(d: Draft, sign: Str) -> Bool {
+    let same = |s: Start| if sign == "1. " { number(s.sign).is_some() } else { s.sign == sign || (sign == "- [ ] " && s.sign == "- [x] ") }
+    let full = d.text.slice(line_start(d.text, d.from), line_end(d.text, d.to)).split("\n").filter(|l| l.trim() != "")
+    !full.is_empty() && full.all(|l| same(start(l)))
+}
+
 // `[text](url)`, with what is still to be written selected.
 pub fn link(d: Draft) -> Draft {
     let inner = d.text.slice(d.from, d.to)
@@ -101,9 +113,7 @@ fn is_item(sign: Str) -> Bool { sign != "" && !sign.starts_with("#") && sign != 
 pub fn starts(d: Draft, sign: Str) -> Draft {
     let (a, b) = (line_start(d.text, d.from), line_end(d.text, d.to))
     let lines = d.text.slice(a, b).split("\n")
-    let same = |s: Start| if sign == "1. " { number(s.sign).is_some() } else { s.sign == sign || (sign == "- [ ] " && s.sign == "- [x] ") }
-    let full = lines.filter(|l| l.trim() != "")
-    let all = !full.is_empty() && full.all(|l| same(start(l)))
+    let all = is_started(d, sign)
     let mut out: List[Str] = []
     let mut n = 1
     for l in lines {
@@ -177,6 +187,23 @@ pub fn typed(had: Draft, d: Draft) -> Draft {
     }
     let more = s.indent + next
     Draft { text: d.text.slice(0, d.to) + more + d.text.slice(d.to, d.text.len()), from: d.to + more.len(), to: d.to + more.len() }
+}
+
+// Where the text of the first line starts.
+pub fn text_from(s: Str) -> Int {
+    let l = start(s.slice(0, line_end(s, 0)))
+    if l.sign.starts_with("#") { l.sign.len() } else { 0 }
+}
+
+// The same as `typed` for text whose signs are not seen: taking away the last
+// letter of one takes it all away.
+pub fn typed_on_page(had: Draft, d: Draft) -> Draft {
+    if d.from != d.to || had.from != had.to || d.text.len() != had.text.len() - 1 || d.to != had.to - 1 { return typed(had, d) }
+    let a = line_start(had.text, had.to)
+    let s = start(had.text.slice(a, line_end(had.text, had.to)))
+    let at = a + s.indent.len()
+    if s.sign == "" || had.to != at + s.sign.len() || d.text.slice(0, d.to) != had.text.slice(0, d.to) { return d }
+    Draft { text: had.text.slice(0, at) + had.text.slice(had.to, had.text.len()), from: at, to: at }
 }
 
 // Ticks the box on a line, or takes the tick away.
@@ -275,4 +302,23 @@ test "boxes, and a caret in a text that changed" {
     assert_eq(follow("one two", "one 2 two", 7), 9)
     assert_eq(follow("one two", "one 2 two", 2), 2)
     assert_eq(follow("abcd", "ab", 3), 2)
+}
+
+test "what a selection has already" {
+    let d = Draft { text: "## a **b**\n- [x] c", from: 5, to: 10 }
+    assert(is_around(d, "**", "**") && !is_around(d, "*", "*") && !is_around(d, "`", "`"))
+    assert(is_started(d, "## ") && !is_started(d, "# "))
+    assert(is_started({ d with from: 12, to: 14 }, "- [ ] "))
+    assert(!is_started({ d with to: 14 }, "## "))
+}
+
+test "taking away a sign that is not seen" {
+    let back = |s: Str, at: Int| {
+        let d = typed_on_page(Draft { text: s, from: at, to: at }, Draft { text: s.slice(0, at - 1) + s.slice(at, s.len()), from: at - 1, to: at - 1 })
+        (d.text, d.to)
+    }
+    assert_eq(back("a\n## b", 5), ("a\nb", 2))
+    assert_eq(back("  - [ ] b", 8), ("  b", 2))
+    assert_eq(back("## b", 4), ("## ", 3))
+    assert_eq(text_from("# é\n"), 2)
 }

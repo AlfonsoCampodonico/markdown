@@ -1,44 +1,68 @@
 // What the window tells the program that opened it, mac/launch.m, and hears
-// from it: a line each. The window holds one folder and can ask for no other,
-// so that one opens the next, and keeps what is to come back.
+// from it: a line each. The window holds the folders it began with and can ask
+// for no other, so that one opens the next, and keeps what is to come back.
 use json
 use text
 
-// What a folder's window looked like when it was last open.
+// What the window of some folders looked like when it was last open. Its paths
+// are whole ones; version 0.2.0 kept them from the folder.
 pub struct Seen {
     pub open: Str,
     pub recent: List[Str],
+    pub favorites: List[Str],
     pub shown: List[Str],
     pub mode: Str,
     pub size: Float,
 }
 
+// A folder that is open.
+pub struct Home {
+    // what its notes' paths begin with when there are several
+    pub name: Str,
+    pub path: Str,
+    // whether assistants reach it
+    pub shared: Bool,
+}
+
 pub enum Say {
-    // ask for a folder, or for a note in one
+    // ask for a folder, or for a note in one, and open it instead of these or
+    // beside them
     Choose,
+    Add,
+    // go on without one of the folders
+    Close(Str),
+    // let assistants reach a folder, or not
+    Share(Str, Bool),
     // open a folder it was in before
     Go(Str),
     Keep(Seen),
+    // help an assistant to the notes: "desktop", "code" or "other"
+    Connect(Str),
 }
 
 pub fn line(s: Say) -> Str {
     match s {
         Choose => "choose",
+        Add => "add",
+        Close(p) => "close {json.quote(p)}",
+        Share(p, on) => "{if on { "share" } else { "keep-private" }} {json.quote(p)}",
         Go(p) => "go {json.quote(p)}",
+        Connect(which) => "connect {which}",
         Keep(seen) => "keep {json.encode(seen)}",
     }
 }
 
 // How the window begins.
 pub struct Start {
-    // the folder's whole path, and those that were open before it
-    pub folder: Str,
+    // the folders that are open, and the whole paths of others that were
+    pub homes: List[Home],
     pub folders: List[Str],
     pub seen: Option[Seen],
 }
 
-// What it is given is `{"folder":…,"folders":[…],"seen":{…}}`; what is not
-// there, or not as it should be, is left out.
+// What it is given is
+// `{"open":[{"name":…,"path":…,"shared":…}],"folders":[…],"seen":{…}}`; what is
+// not there, or not as it should be, is left out.
 pub fn start(s: Str) -> Start {
     let v = json.parse(s) ?? json.Null
     let str = |v: Option[json.Value]| v.flat_map(|x| x.as_str()) ?? ""
@@ -46,12 +70,12 @@ pub fn start(s: Str) -> Start {
     let seen = match v.get("seen") {
         Some(json.Obj(f)) => {
             let o = json.Obj(f)
-            Some(Seen { open: str(o.get("open")), recent: all(o.get("recent")), shown: all(o.get("shown")), mode: str(o.get("mode")), size: o.get("size").flat_map(|x| x.as_num()) ?? 0.0 })
+            Some(Seen { open: str(o.get("open")), recent: all(o.get("recent")), favorites: all(o.get("favorites")), shown: all(o.get("shown")), mode: str(o.get("mode")), size: o.get("size").flat_map(|x| x.as_num()) ?? 0.0 })
         },
         _ => None,
     }
-    let folder = str(v.get("folder"))
-    Start { folder, folders: all(v.get("folders")).filter(|f| f != folder), seen }
+    let homes = (v.get("open").flat_map(|x| x.as_list()) ?? []).map(|h| Home { name: str(h.get("name")), path: str(h.get("path")), shared: h.get("shared") == Some(json.Bool(true)) })
+    Start { homes, folders: all(v.get("folders")).filter(|f| !homes.any(|h| h.path == f)), seen }
 }
 
 // The name of a folder by its path.
@@ -63,12 +87,13 @@ pub fn name(p: Str) -> Str {
 }
 
 test "what is kept comes back" {
-    let seen = Seen { open: "a \"b\".md", recent: ["a.md"], shown: ["d"], mode: "both", size: 14.0 }
+    let seen = Seen { open: "a \"b\".md", recent: ["a.md"], favorites: ["b.md"], shown: ["d"], mode: "both", size: 14.0 }
     let said = line(Keep(seen))
     assert(said.starts_with("keep \{") && !said.contains("\n"))
-    let s = start("\{\"folder\":\"/n/x\",\"folders\":[\"/n/x\",\"/n/y\",3],\"seen\":{said.slice(5, said.len())}\}")
-    assert_eq((s.folder, s.folders, s.seen), ("/n/x", ["/n/y"], Some(seen)))
+    let s = start("\{\"open\":[\{\"name\":\"x\",\"path\":\"/n/x\",\"shared\":true\}],\"folders\":[\"/n/x\",\"/n/y\",3],\"seen\":{said.slice(5, said.len())}\}")
+    assert_eq((s.homes, s.folders, s.seen), ([Home { name: "x", path: "/n/x", shared: true }], ["/n/y"], Some(seen)))
     assert_eq(start("").seen, None)
     assert_eq(start("\{\"seen\":\{\"size\":\"x\"\}\}").seen?.size, Some(0.0))
+    assert_eq((line(Close("/a")), line(Share("/a", false))), ("close \"/a\"", "keep-private \"/a\""))
     assert_eq((name("/a/b c"), name("/")), ("b c", "/"))
 }

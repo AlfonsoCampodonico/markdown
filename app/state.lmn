@@ -2,15 +2,21 @@
 //
 // Nothing here touches the disk: what has to be written goes in `orders`, for
 // app/disk.lmn, and what waits for the person or the clipboard in `tasks`.
+use app/badge
 use app/desk
 use app/disk
 use app/edit
+use app/offer
 use app/vault
 use md/blocks
 use page/fonts
+use page/form
 use page/layout
 
 pub enum Mode {
+    // written on as it looks
+    Paged,
+    // the Markdown, that beside its page, and the page alone
     Writing,
     Both,
     Reading,
@@ -43,6 +49,8 @@ pub struct App {
     pub shown: Map[Str, Bool],
     pub folder: Str,
     pub search: Str,
+    // how often a note was to be looked for
+    pub sought: Int,
     pub found: List[vault.Found],
     pub mode: Mode,
     pub size: Float,
@@ -55,20 +63,34 @@ pub struct App {
     // the notes that link to this one, as a page under it
     pub tail: layout.Page,
     pub words: Int,
+    // how the text looks when it is written on its page, and what for
+    pub form: form.Form,
+    formed: Option[(Str, Int, Int, Float)],
     pub back: List[Str],
     pub forward: List[Str],
     // the notes that were open last, in the order they came
     pub recent: List[Str],
-    // whether the sidebar shows them
+    // those that are always at the top of the sidebar
+    pub favorites: List[Str],
+    // the notes that link to the one that is open
+    pub linked: List[Str],
+    // whether the sidebar shows the ones that were open last
     pub lately: Bool,
     // the note or folder whose name is being written in the sidebar, and the
     // name it begins with
     pub naming: Option[(Str, Str)],
+    // whether the text was just typed in, so that something may be offered at
+    // the caret, and where the sign is whose list was sent away
+    pub typing: Bool,
+    pub quiet: Int,
     pub gone: Option[Gone],
     pub told: Str,
-    // this folder's whole path, "" when nobody said it, and others'
-    pub home: Str,
-    pub homes: List[Str],
+    // the folders that are open, none when nobody said them, and the whole
+    // paths of others
+    pub homes: List[desk.Home],
+    pub others: List[Str],
+    // which of the folders could not be written last
+    pub failing: Str,
     pub orders: List[disk.Order],
     pub tasks: List[Task],
     // for each note, how many of its texts the window made, and how many of
@@ -86,8 +108,9 @@ pub fn launch(v: vault.Vault, f: fonts.Fonts) -> App {
         shown: map(),
         folder: "",
         search: "",
+        sought: 0,
         found: [],
-        mode: Both,
+        mode: Paged,
         size: usual(),
         fonts: f,
         width: 0.0,
@@ -96,15 +119,22 @@ pub fn launch(v: vault.Vault, f: fonts.Fonts) -> App {
         page: layout.blank(),
         tail: layout.blank(),
         words: 0,
+        form: form.none(),
+        formed: None,
         back: [],
         forward: [],
         recent: [],
-        lately: true,
+        favorites: [],
+        linked: [],
+        lately: false,
         naming: None,
+        typing: false,
+        quiet: -1,
         gone: None,
         told: "",
-        home: "",
         homes: [],
+        others: [],
+        failing: "",
         orders: [],
         tasks: [],
         wrote: map(),
@@ -118,6 +148,7 @@ pub fn usual() -> Float { 14.0 }
 
 fn mode_name(m: Mode) -> Str {
     match m {
+        Paged => "write",
         Writing => "text",
         Both => "both",
         Reading => "page",
@@ -126,20 +157,39 @@ fn mode_name(m: Mode) -> Str {
 
 // Goes back to how the window was when it was last open.
 pub fn begin(mut self: App, s: desk.Start) {
-    (self.home, self.homes) = (s.folder, s.folders)
+    (self.homes, self.others) = (s.homes, s.folders)
     let Some(seen) = s.seen else { return }
-    for m in [Writing, Both, Reading] {
+    for m in [Paged, Writing, Both, Reading] {
         if mode_name(m) == seen.mode { self.mode = m }
     }
     if seen.size >= 10.0 && seen.size <= 30.0 { self.size = seen.size }
-    self.shown = map(seen.shown.map(|f| (f, true)))
-    if self.vault.find(seen.open).is_some() { self.go(seen.open) }
-    self.recent = seen.recent.filter(|p| self.vault.find(p).is_some())
+    self.shown = map(seen.shown.map(|f| (self.inner(f), true)))
+    let open = self.inner(seen.open)
+    if self.vault.find(open).is_some() { self.go(open) }
+    self.recent = seen.recent.map(|p| self.inner(p)).filter(|p| self.vault.find(p).is_some())
+    self.favorites = seen.favorites.map(|p| self.inner(p)).filter(|p| self.vault.find(p).is_some())
     if let Some(p) = self.open { self.note_recent(p) }
 }
 
+// A path as the whole disk has it, and back.
+fn whole(self: App, p: Str) -> Str {
+    if self.vault.roots.is_empty() { return vault.within(self.homes.first()?.path ?? "", p) }
+    let (root, rest) = vault.split(p)
+    let at = self.homes.find(|h| h.name == root)?.path ?? root
+    if rest == "" { at } else { vault.within(at, rest) }
+}
+
+fn inner(self: App, p: Str) -> Str {
+    for h in self.homes {
+        let name = if self.vault.roots.is_empty() { "" } else { h.name }
+        if p == h.path { return name }
+        if p.starts_with("{h.path}/") { return vault.within(name, p.slice(h.path.len() + 1, p.len())) }
+    }
+    if p.starts_with("/") { "" } else { vault.within(self.vault.roots.first() ?? "", p) }
+}
+
 pub fn seen(self: App) -> desk.Seen {
-    desk.Seen { open: self.open ?? "", recent: self.recent, shown: self.shown.entries().filter(|e| e.1).map(|e| e.0).sort(), mode: mode_name(self.mode), size: self.size }
+    desk.Seen { open: self.open.map(|p| self.whole(p)) ?? "", recent: self.recent.map(|p| self.whole(p)), favorites: self.favorites.map(|p| self.whole(p)), shown: self.shown.entries().filter(|e| e.1).map(|e| self.whole(e.0)).sort(), mode: mode_name(self.mode), size: self.size }
 }
 
 // Those that are there stay where they are, so that none moves under the
@@ -188,9 +238,26 @@ pub fn scroll_to(mut self: App, y: Float) {
     self.scroll = if y < 0.0 { 0.0 } else { y }
 }
 
+// How wide the lines are where the text is written on its page.
+pub fn page_width(self: App) -> Float { self.size * 46.0 }
+
+// Whether a page is drawn of the text.
+fn is_drawn(self: App) -> Bool { self.mode == Both || self.mode == Reading }
+
+// Has the text look as it is now, when it is written on its page.
+pub fn shape(mut self: App) {
+    if self.mode != Paged { return }
+    let text = self.text()
+    let of = Some((text, self.from, self.to, self.size))
+    if self.formed == of { return }
+    let doc = blocks.parse(text)
+    self.form = form.form(layout.Paper { fonts: self.fonts, size: self.size, refs: doc.refs }, doc, text, self.from, self.to, self.page_width())
+    self.formed = of
+}
+
 // Lays the note out again; what did not change in it is kept.
 pub fn set(mut self: App) {
-    if self.width == 0.0 || self.mode == Writing { return }
+    if self.width == 0.0 || !self.is_drawn() { return }
     let doc = blocks.parse(self.text())
     let p = layout.Paper { fonts: self.fonts, size: self.size, refs: doc.refs }
     self.page = layout.page(p, doc, self.measure(), self.page)
@@ -207,7 +274,7 @@ fn literal(s: Str) -> Str {
 // The notes that link here, under the note.
 pub fn set_tail(mut self: App) {
     let mut s = ""
-    if self.width > 0.0 && self.mode != Writing && let Some(p) = self.open {
+    if self.width > 0.0 && self.is_drawn() && let Some(p) = self.open {
         let all = self.vault.mentions(p)
         if !all.is_empty() {
             s = "---\n\n###### Linked from\n\n"
@@ -235,14 +302,32 @@ pub fn follow(mut self: App) {
 fn go(mut self: App, p: Str) {
     if self.open != Some(p) {
         self.open = Some(p)
-        (self.from, self.to, self.scroll) = (0, 0, 0.0)
+        // where the text of a heading starts, past its signs
+        let s = self.text()
+        let from = badge.text_at(s)
+        let at = from + edit.text_from(s.slice(from, s.len()))
+        (self.from, self.to, self.scroll) = (at, at, 0.0)
         self.folder = vault.folder(p)
         self.reveal(self.folder)
         self.note_recent(p)
     }
     self.words = vault.count_words(self.text())
+    self.linked = self.vault.mentions(p).map(|m| m.path)
     self.set()
     self.set_tail()
+}
+
+pub fn favor(mut self: App) {
+    let Some(p) = self.open else { return }
+    self.favorites = if self.favorites.contains(p) { self.favorites.filter(|q| q != p) } else { self.favorites + [p] }
+}
+
+// Gives the open note an icon or a colour in the sidebar, or takes it away
+// when it is that one already.
+pub fn mark(mut self: App, key: Str, value: Str) {
+    let had = self.text()
+    let now = badge.with_field(had, key, if badge.field(had, key) == value { "" } else { value })
+    self.write(edit.Draft { text: now, from: edit.follow(had, now, self.from), to: edit.follow(had, now, self.to) })
 }
 
 pub fn reveal(mut self: App, dir: Str) {
@@ -274,11 +359,11 @@ pub fn turn(mut self: App, back: Bool) {
 pub fn follow_link(mut self: App, name: Str, heading: Str) {
     let from = self.open ?? ""
     if name != "" {
-        let by = vault.names(self.vault.notes.map(|n| n.path))
+        let by = self.vault.names()
         match by.resolve(from, name) {
             Some(p) => self.visit(p),
             None => {
-                let whole = if name.contains("/") { name } else { vault.within(vault.folder(from), name) }
+                let whole = if name.contains("/") { self.vault.placed(from, name) } else { vault.within(vault.folder(from), name) }
                 let p = if vault.is_note(whole) { whole } else { "{whole}.md" }
                 // a picture or another file is no note
                 if name.contains(".") && !vault.is_note(name) {
@@ -324,6 +409,27 @@ pub fn write(mut self: App, d: edit.Draft) {
     if !same || moved { self.follow() }
 }
 
+// What the text before the caret asks for, unless its list was sent away.
+pub fn asked(self: App) -> Option[offer.Ask] {
+    if !self.typing || self.from != self.to || self.mode == Reading || self.open.is_none() { return None }
+    let q = offer.ask(self.text(), self.to)?
+    if q.at == self.quiet { None } else { Some(q) }
+}
+
+pub fn offers(self: App) -> List[offer.Offer] {
+    match self.asked() {
+        Some(q) => offer.offers(q, self.vault, self.recent, self.open),
+        None => [],
+    }
+}
+
+// Has `made` where the sign and the words after it are, up to the caret.
+pub fn answer(mut self: App, q: offer.Ask, made: Str, caret: Int) {
+    let s = self.text()
+    let at = q.at + caret
+    self.write(edit.Draft { text: s.slice(0, q.at) + made + s.slice(self.to, s.len()), from: at, to: at })
+}
+
 pub fn toggle(mut self: App, line: Int) {
     let Some(p) = self.open else { return }
     self.save(p, edit.tick(self.text(), line))
@@ -343,12 +449,23 @@ fn taken(self: App, p: Str) -> Bool {
     self.vault.notes.any(|n| n.path.to_lower() == low) || self.vault.folders.any(|f| f.to_lower() == low)
 }
 
-fn refused(mut self: App, p: Str) -> Bool {
+// Whether nothing can be at a path, and says why.
+fn unfit(mut self: App, p: Str) -> Bool {
     let why = match vault.refuse(p) {
-        Some(s) => s,
-        None => if self.taken(p) { "“{p}” is there already." } else { return false },
+        Some(why) => why,
+        None => match self.vault.misplaced(p) {
+            Some(why) => why,
+            None => { return false },
+        },
     }
     self.told = why
+    true
+}
+
+fn refused(mut self: App, p: Str) -> Bool {
+    if self.unfit(p) { return true }
+    if !self.taken(p) { return false }
+    self.told = "“{p}” is there already."
     true
 }
 
@@ -357,7 +474,7 @@ pub fn make(mut self: App, p: Str, text: Str) -> Bool {
     self.make_dirs(vault.folder(p))
     self.gone = None
     self.save(p, text)
-    if self.mode == Reading { self.mode = Both }
+    if self.mode == Reading { self.mode = Paged }
     self.visit(p)
     true
 }
@@ -379,8 +496,12 @@ pub fn move(mut self: App, from: Str, to: Str) -> Bool {
         return false
     }
     if from.to_lower() != to.to_lower() && self.refused(to) { return false }
-    if let Some(why) = vault.refuse(to) {
-        self.told = why
+    if self.unfit(to) || self.vault.is_root(from) { return false }
+    // each open folder is a disk of its own: a note is written in the other,
+    // and goes in the trash of this one
+    let far = self.vault.root(from) != self.vault.root(to)
+    if far && !vault.is_note(from) {
+        self.told = "A folder can’t go in another open folder. Its notes can, one by one."
         return false
     }
     self.gone = None
@@ -389,15 +510,20 @@ pub fn move(mut self: App, from: Str, to: Str) -> Bool {
     let moved = |p: Str| if p == from { to } else if p.starts_with(under) { to + p.slice(from.len(), p.len()) } else { p }
     // the links first, while every note is where it was
     for n in self.vault.relinked(moved) { self.save(n.path, n.text) }
-    self.orders.push(disk.Move(from, to))
+    self.orders.push(if far { disk.Discard(from) } else { disk.Move(from, to) })
     self.vault.notes = self.vault.notes.map(|n| vault.Note { path: moved(n.path), text: n.text }).sort_by(|n| n.path)
     self.vault.folders = self.vault.folders.map(moved).sort()
     self.wrote = map(self.wrote.entries().map(|e| (moved(e.0), e.1)))
     self.heard = map(self.heard.entries().map(|e| (moved(e.0), e.1)))
+    if far {
+        self.heard.remove(to)
+        self.save(to, self.vault.text_of(to) ?? "")
+    }
     self.shown = map(self.shown.entries().map(|e| (moved(e.0), e.1)))
     self.back = self.back.map(moved)
     self.forward = self.forward.map(moved)
     self.recent = self.recent.map(moved)
+    self.favorites = self.favorites.map(moved)
     self.folder = moved(self.folder)
     if let Some(p) = self.open && moved(p) != p {
         self.open = Some(moved(p))
@@ -412,6 +538,7 @@ pub fn move(mut self: App, from: Str, to: Str) -> Bool {
 
 // Puts a note, or a folder with all in it, in `.trash`.
 pub fn discard(mut self: App, p: Str) {
+    if self.vault.is_root(p) { return }
     let under = "{p}/"
     let gone = |q: Str| q == p || q.starts_with(under)
     // the note after it takes its place
@@ -461,15 +588,22 @@ pub fn named(mut self: App, name: Option[Str]) {
     let Some(s) = name else { return }
     let s = s.trim()
     if s == "" { return }
-    let bare = if s.starts_with("/") { s.slice(1, s.len()) } else if s.contains("/") { s } else { vault.within(vault.folder(p), s) }
+    let bare = if s.starts_with("/") { self.vault.placed(p, s.slice(1, s.len())) } else if s.contains("/") { self.vault.placed(p, s) } else { vault.within(vault.folder(p), s) }
     let to = if vault.is_note(p) && !vault.is_note(bare) { "{bare}.md" } else { bare }
     if self.move(p, to) { self.reveal(vault.folder(to)) } else { self.naming = Some((p, s)) }
+}
+
+// The folder new notes go in: when there are several and none is chosen, the
+// open note's, or the first.
+pub fn place(self: App) -> Str {
+    if self.folder != "" || self.vault.roots.is_empty() { return self.folder }
+    if let Some(p) = self.open { vault.folder(p) } else { self.vault.roots[0] }
 }
 
 // Makes a note or a folder in the folder that is open, and asks for its name.
 pub fn begin_note(mut self: App) {
     self.look_for("")
-    let p = self.vault.free(self.folder, "Untitled")
+    let p = self.vault.free(self.place(), "Untitled")
     if self.make(p, "") { self.naming = Some((p, vault.title(p))) }
 }
 
@@ -478,7 +612,7 @@ pub fn begin_folder(mut self: App) {
     let mut n = 1
     let mut p = ""
     while n == 1 || self.taken(p) {
-        p = vault.within(self.folder, if n == 1 { "New Folder" } else { "New Folder {n}" })
+        p = vault.within(self.place(), if n == 1 { "New Folder" } else { "New Folder {n}" })
         if !self.taken(p) { break }
         n = n + 1
     }
@@ -488,9 +622,11 @@ pub fn begin_folder(mut self: App) {
     }
 }
 
-// Takes in what other programs did to the notes.
-pub fn hear(mut self: App, all: List[disk.Change], folders: List[Str]) {
+// Takes in what other programs did to the notes in one of the open folders,
+// `root`, or in the only one, "".
+pub fn hear(mut self: App, root: Str, all: List[disk.Change], folders: List[Str]) {
     for c in all {
+        let c = { c with path: vault.within(root, c.path) }
         // a text of the window's that crossed it on the way wins; the other
         // goes beside it
         if (self.wrote.get(c.path) ?? 0) > c.wrote { continue }
@@ -509,7 +645,9 @@ pub fn hear(mut self: App, all: List[disk.Change], folders: List[Str]) {
         }
         self.vault.put(c.path, now)
     }
-    self.vault.folders = folders
+    self.vault.folders = if root == "" { folders } else {
+        (self.vault.folders.filter(|f| vault.split(f).0 != root) + [root] + folders.map(|f| vault.within(root, f))).sort()
+    }
     self.recent = self.recent.filter(|p| self.vault.find(p).is_some())
     self.found = self.vault.search(self.search)
     match (self.open, self.vault.notes.first()) {
@@ -521,8 +659,8 @@ pub fn hear(mut self: App, all: List[disk.Change], folders: List[Str]) {
 
 fn some() -> App {
     let n = |p: Str, t: Str| vault.Note { path: p, text: t }
-    let mut a = launch(vault.Vault { notes: [n("a.md", "to [[b]]"), n("b.md", "# B\n\n- [ ] do\n\n## Part\ntext"), n("d/c.md", "[b](../b.md)")], folders: ["d"] }, fonts.load())
-    (a.width, a.height) = (500.0, 400.0)
+    let mut a = launch(vault.Vault { notes: [n("a.md", "to [[b]]"), n("b.md", "# B\n\n- [ ] do\n\n## Part\ntext"), n("d/c.md", "[b](../b.md)")], folders: ["d"], roots: [] }, fonts.load())
+    (a.width, a.height, a.mode) = (500.0, 400.0, Both)
     a.go("a.md")
     a
 }
@@ -560,13 +698,13 @@ test "what another program changes" {
     a.visit("b.md")
     (a.from, a.to) = (3, 3)
     let c = |t: Option[Str], wrote: Int| disk.Change { path: "b.md", text: t, told: 1, wrote }
-    a.hear([c(Some("new\n# B"), 0)], ["d"])
+    a.hear("", [c(Some("new\n# B"), 0)], ["d"])
     assert_eq((a.text(), a.from), ("new\n# B", 7))
     a.write(edit.Draft { text: "mine", from: 4, to: 4 })
     // it did not know of the text just written
-    a.hear([c(Some("theirs"), 0)], ["d"])
+    a.hear("", [c(Some("theirs"), 0)], ["d"])
     assert_eq(a.text(), "mine")
-    a.hear([c(None, 1)], ["d"])
+    a.hear("", [c(None, 1)], ["d"])
     assert_eq(a.open, Some("a.md"))
 }
 
@@ -601,7 +739,54 @@ test "how the window was" {
     assert_eq((s.open, s.recent, s.shown), ("d/c.md", ["d/c.md", "a.md"], ["d"]))
     let mut b = some()
     b.vault.drop("a.md")
-    b.begin(desk.Start { folder: "/n", folders: ["/m"], seen: Some(s) })
+    let home = desk.Home { name: "n", path: "/x/n", shared: false }
+    b.begin(desk.Start { homes: [home], folders: ["/m"], seen: Some(s) })
     assert_eq((b.open, b.recent, b.size), (Some("d/c.md"), ["d/c.md"], 20.0))
     assert(b.mode == Writing)
+    assert_eq((b.seen().open, b.seen().shown), ("/x/n/d/c.md", ["/x/n/d"]))
+    // the same folder with another beside it
+    let mut c = both()
+    c.begin(desk.Start { homes: [home, desk.Home { name: "m", path: "/x/m", shared: false }], folders: [], seen: Some(b.seen()) })
+    assert_eq((c.open, c.shown.get("n/d")), (Some("n/d/c.md"), Some(true)))
+    assert_eq(c.seen().open, "/x/n/d/c.md")
+}
+
+// Two folders, `m` and `n`.
+fn both() -> App {
+    let n = |p: Str, t: Str| vault.Note { path: p, text: t }
+    let v = vault.together([
+        ("n", vault.Vault { notes: [n("a.md", "[[c]] [[t]]"), n("d/c.md", "")], folders: ["d"], roots: [] }),
+        ("m", vault.Vault { notes: [n("t.md", "tea")], folders: [], roots: [] }),
+    ])
+    launch(v, fonts.load())
+}
+
+test "several folders" {
+    let mut a = both()
+    a.visit("m/t.md")
+    a.folder = ""
+    a.begin_note()
+    assert_eq(a.open, Some("m/Untitled.md"))
+    a.named(Some("n/d/new"))
+    assert_eq((a.open, a.told), (Some("n/d/new.md"), ""))
+    // the folder it was in has it in the trash
+    assert_eq(a.orders.map(|o| match disk.sorted(o) {
+        (r, disk.Write(p, _, _, _)) => "{r}: write {p}",
+        (r, disk.Discard(p)) => "{r}: discard {p}",
+        (r, _) => r,
+    }), ["m: write Untitled.md", "m: discard Untitled.md", "n: write d/new.md"])
+    // a path is in the note's own folder unless it says another
+    a.naming = Some(("n/d/new.md", "new"))
+    a.named(Some("/old"))
+    assert_eq(a.open, Some("n/old.md"))
+    assert(!a.move("n/d", "m/d") && a.told != "")
+    assert(!a.move("n", "o") && !a.make("top.md", "") && !a.make_folder("n"))
+    a.discard("n")
+    assert_eq(a.vault.folders, ["m", "n", "n/d"])
+    a.hear("m", [disk.Change { path: "x/y.md", text: Some("new"), told: 1, wrote: 0 }], ["x"])
+    assert_eq((a.vault.text_of("m/x/y.md"), a.vault.folders), (Some("new"), ["m", "m/x", "n", "n/d"]))
+    // a link to a note that is not there makes it beside this one
+    a.visit("n/a.md")
+    a.follow_link("sub/one", "")
+    assert_eq(a.open, Some("n/sub/one.md"))
 }

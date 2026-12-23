@@ -5,7 +5,7 @@ use ui
 pub struct Look {
     pub bold: Bool,
     pub italic: Bool,
-    // in the fixed-width font, as notes and code are; formulas are not
+    // in the fixed-width font, as all of a note is but a formula's large signs
     pub code: Bool,
 }
 
@@ -16,6 +16,8 @@ pub enum Mark {
     Patch(Float, Float, Float, Float, ui.Ink),
     Dot(Float, Float, Float, ui.Ink),
     Circle(Float, Float, Float, Float, ui.Ink),
+    // what a line through these points has inside
+    Area(List[(Float, Float)], ui.Ink),
 }
 
 // Marks around a point on the line that text stands on: how far they go to
@@ -50,6 +52,7 @@ pub fn moved(m: Mark, dx: Float, dy: Float) -> Mark {
         Patch(x, y, w, h, ink) => Patch(x + dx, y + dy, w, h, ink),
         Dot(x, y, r, ink) => Dot(x + dx, y + dy, r, ink),
         Circle(x, y, r, w, ink) => Circle(x + dx, y + dy, r, w, ink),
+        Area(points, ink) => Area(points.map(|p| (p.0 + dx, p.1 + dy)), ink),
     }
 }
 
@@ -59,6 +62,15 @@ pub fn put(mut a: Box, b: Box, dx: Float, dy: Float) {
     a.up = larger(a.up, b.up - dy)
     a.down = larger(a.down, b.down + dy)
     a.width = larger(a.width, dx + b.width)
+}
+
+// A square with round corners, closed.
+pub fn rounded(x: Float, y: Float, side: Float, r: Float) -> List[(Float, Float)] {
+    // a quarter of a circle, from its top to its right
+    let bend = [(0.0, 1.0), (0.38, 0.92), (0.71, 0.71), (0.92, 0.38), (1.0, 0.0)]
+    let (a, b, c, d) = (x + r, y + r, x + side - r, y + side - r)
+    let all = bend.map(|p| (c + p.0 * r, b - p.1 * r)) + bend.map(|p| (c + p.1 * r, d + p.0 * r)) + bend.map(|p| (a - p.0 * r, d + p.1 * r)) + bend.map(|p| (a - p.1 * r, b - p.0 * r))
+    all + [all[0]]
 }
 
 pub fn shape(m: Mark) -> ui.Shape {
@@ -72,5 +84,6 @@ pub fn shape(m: Mark) -> ui.Shape {
         Patch(x, y, w, h, ink) => ui.Box(x, y, w, h, ink),
         Dot(x, y, r, ink) => ui.Disc(x, y, r, ink),
         Circle(x, y, r, w, ink) => ui.Ring(x, y, r, w, ink),
+        Area(points, ink) => ui.Fill(points, ink),
     }
 }

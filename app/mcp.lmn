@@ -91,11 +91,11 @@ fn respond(request: json.Value, version: Str, writes: Bool, run: fn(Str, json.Va
 }
 
 // Answers requests until the assistant closes standard input.
-pub fn serve(stdin: Stdin, stdout: Stdout, version: Str, fs: Fs) {
+pub fn serve(stdin: Stdin, stdout: Stdout, version: Str, homes: vault.Homes) {
     while let Some(line) = stdin.read_line() {
         if line.trim() == "" { continue }
         let reply = match json.parse(line) {
-            Ok(request) => respond(request, version, !fs.is_read_only(), |tool, args| call(fs, tool, args)),
+            Ok(request) => respond(request, version, homes.all.any(|h| !h.1.is_read_only()), |tool, args| call(homes, tool, args)),
             Err(e) => Some(failure(json.Null, -32700, e, None)),
         }
         if let Some(r) = reply { stdout.print(json.stringify(r)) }
@@ -119,7 +119,7 @@ fn note(v: vault.Vault, args: json.Value) -> Result[vault.Note, Str] {
     let asked = need(args, "note")?
     let whole = match v.find(asked) {
         Some(i) => Some(v.notes[i].path),
-        None => vault.names(v.notes.map(|n| n.path)).resolve("", asked),
+        None => v.names().resolve("", asked),
     }
     let Some(p) = whole else { return Err("There is no note “{asked}”. list_notes or search_notes gives the paths.") }
     Ok(vault.Note { path: p, text: v.text_of(p) ?? "" })
@@ -134,6 +134,7 @@ fn make_dirs(fs: Fs, dir: Str) -> Result[(), IoError] {
 fn free_path(v: vault.Vault, asked: Str) -> Result[Str, Str] {
     let p = if vault.is_note(asked) { asked } else { "{asked}.md" }
     if let Some(why) = vault.refuse(p) { return Err(why) }
+    if let Some(why) = v.misplaced(p) { return Err(why) }
     let low = p.to_lower()
     if v.notes.any(|n| n.path.to_lower() == low) { return Err("“{p}” is there already.") }
     Ok(p)
@@ -141,8 +142,19 @@ fn free_path(v: vault.Vault, asked: Str) -> Result[Str, Str] {
 
 fn at(p: Str) -> json.Value { object([("path", json.Str(p))]) }
 
-fn call(fs: Fs, tool: Str, args: json.Value) -> Reply {
-    let v = vault.load(fs).map_error(|e| "Couldn’t read the notes: {e}")?
+// What a tool does to a note, in the folder it is in.
+fn write(homes: vault.Homes, p: Str, text: Str) -> Result[(), Str] {
+    let (fs, p) = homes.at(p).map_error(said)?
+    disk.write(fs, p, text).map_error(said)
+}
+
+fn make_way(homes: vault.Homes, p: Str) -> Result[(), Str] {
+    let (fs, p) = homes.at(p).map_error(said)?
+    make_dirs(fs, vault.folder(p)).map_error(said)
+}
+
+fn call(homes: vault.Homes, tool: Str, args: json.Value) -> Reply {
+    let v = homes.load_all().map_error(|e| "Couldn’t read the notes: {e}")?
     match tool {
         "list_notes" => {
             let dir = match args.get("folder") {
@@ -175,8 +187,8 @@ fn call(fs: Fs, tool: Str, args: json.Value) -> Reply {
         "create_note" => {
             let p = free_path(v, need(args, "path")?)?
             let text = need(args, "text")?
-            make_dirs(fs, vault.folder(p)).map_error(said)?
-            disk.write(fs, p, text).map_error(said)?
+            make_way(homes, p)?
+            write(homes, p, text)?
             Ok(at(p))
         },
         "edit_note" => {
@@ -186,14 +198,14 @@ fn call(fs: Fs, tool: Str, args: json.Value) -> Reply {
             let pieces = n.text.split(old)
             if pieces.len() == 1 { return Err("`old` is not in “{n.path}”. Read the note again: it may have changed.") }
             if pieces.len() > 2 { return Err("`old` is in “{n.path}” {pieces.len() - 1} times. Include more of what is around it.") }
-            disk.write(fs, n.path, pieces.join(new)).map_error(said)?
+            write(homes, n.path, pieces.join(new))?
             Ok(at(n.path))
         },
         "append_to_note" => {
             let n = note(v, args)?
             let more = need(args, "text")?
             let gap = if n.text == "" || n.text.ends_with("\n") { "" } else { "\n" }
-            disk.write(fs, n.path, n.text + gap + more + (if more.ends_with("\n") { "" } else { "\n" })).map_error(said)?
+            write(homes, n.path, n.text + gap + more + (if more.ends_with("\n") { "" } else { "\n" }))?
             Ok(at(n.path))
         },
         "move_note" => {
@@ -201,12 +213,19 @@ fn call(fs: Fs, tool: Str, args: json.Value) -> Reply {
             let p = free_path(v, need(args, "to")?)?
             let from = n.path
             let linked = v.relinked(|q| if q == from { p } else { q })
-            make_dirs(fs, vault.folder(p)).map_error(said)?
+            make_way(homes, p)?
             // the note first: if the rest fails, links are wrong but nothing
             // is lost
-            fs.rename(from, p).map_error(said)?
+            let ((there, old), (fs, new)) = (homes.at(from).map_error(said)?, homes.at(p).map_error(said)?)
+            if v.root(from) == v.root(p) {
+                fs.rename(old, new).map_error(said)?
+            } else {
+                // no folder can rename into another: a copy, then not the first
+                disk.write(fs, new, n.text).map_error(said)?
+                there.remove(old).map_error(said)?
+            }
             for m in linked {
-                disk.write(fs, if m.path == from { p } else { m.path }, m.text).map_error(said)?
+                write(homes, if m.path == from { p } else { m.path }, m.text)?
             }
             Ok(object([("path", json.Str(p)), ("links_changed_in", json.Arr(linked.filter(|m| m.path != from).map(|m| json.Str(m.path))))]))
         },
@@ -238,7 +257,7 @@ test "read-only notes have no tools that write" {
 }
 
 fn ask(fs: Fs, tool: Str, args: List[(Str, Str)]) -> Str {
-    match call(fs, tool, object(args.map(|a| (a.0, json.Str(a.1))))) {
+    match call(vault.Homes { all: [("", fs)] }, tool, object(args.map(|a| (a.0, json.Str(a.1))))) {
         Ok(v) => json.stringify(v),
         Err(e) => "error: {e}",
     }
@@ -260,4 +279,19 @@ test "the tools" (fs: virtual Fs) {
     assert_eq(fs.read("work/plan.md"), Ok("# Plan\ncall [[Ana B]]\n"))
     assert_eq(ask(fs, "read_note", [("note", "Ana B")]), `{"path":"people/Ana B.md","text":"coffee\n- more\n"}`)
     assert(ask(fs, "read_note", [("note", "none")]).starts_with("error"))
+}
+
+test "the tools with several folders" (fs: virtual Fs) {
+    for d in ["one", "two"] { fs.make_dir(d) ?? panic("no folder") }
+    let homes = vault.Homes { all: [("Work", fs.under("one")), ("Home", fs.under("two"))] }
+    let ask = |tool: Str, args: List[(Str, Str)]| match call(homes, tool, object(args.map(|a| (a.0, json.Str(a.1))))) {
+        Ok(v) => json.stringify(v),
+        Err(e) => "error: {e}",
+    }
+    assert(ask("create_note", [("path", "a"), ("text", "")]).contains("Work, Home"))
+    assert_eq(ask("create_note", [("path", "Work/x/a"), ("text", "one")]), `{"path":"Work/x/a.md"}`)
+    assert_eq(ask("create_note", [("path", "Home/b"), ("text", "[[a]]")]), `{"path":"Home/b.md"}`)
+    assert_eq(ask("move_note", [("note", "a"), ("to", "Home/c")]), `{"path":"Home/c.md","links_changed_in":["Home/b.md"]}`)
+    assert_eq((fs.read("two/c.md"), fs.read("two/b.md"), fs.exists("one/x/a.md")), (Ok("one"), Ok("[[c]]"), false))
+    assert_eq(ask("list_notes", [("folder", "Home")]), `{"notes":["Home/b.md","Home/c.md"],"folders":[]}`)
 }

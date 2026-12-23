@@ -3,9 +3,11 @@
 //   limark                opens the window
 //   limark window START   the same, for mac/launch.m, which hears on standard
 //                         output what the window asks of it (app/desk.lmn)
-//   limark mcp            is a Model Context Protocol server, for local assistants
+//   limark mcp [START]    is a Model Context Protocol server, for local assistants
 //
-// Its notes are the Markdown files of the folder it is granted.
+// Its notes are the Markdown files of the folder it is granted. START names the
+// folders when there are more: the first is `fs`, and the others are granted as
+// `folder=1=DIR`, `folder=2=DIR` and so on.
 use app/desk
 use app/disk
 use app/mcp
@@ -15,7 +17,7 @@ use app/window
 use page/fonts
 use ui
 
-fn version() -> Str { "0.2.0" }
+fn version() -> Str { "0.3.0" }
 
 // The app's own font, for notes and for code.
 fn letters() -> List[Bytes] {
@@ -63,44 +65,56 @@ fn perform(desk: Ui, t: state.Task) -> Result[Option[window.Msg], IoError] {
     }
 }
 
+fn homes(root: Root, s: desk.Start) -> vault.Homes {
+    if s.homes.len() < 2 { return vault.Homes { all: [("", root.fs)] } }
+    vault.Homes { all: s.homes.with_index().map(|h| (h.1.name, if h.0 == 0 { root.fs } else { root.folder("{h.0}") })) }
+}
+
 fn main(root: Root) -> Result[(), IoError] {
-    let (fs, clock) = (root.fs, root.clock)
-    if root.args().first() == Some("mcp") {
-        mcp.serve(root.stdin, root.stdout, version(), fs)
+    let clock = root.clock
+    let args = root.args()
+    let start = desk.start(args.get(1) ?? "")
+    let homes = homes(root, start)
+    if args.first() == Some("mcp") {
+        mcp.serve(root.stdin, root.stdout, version(), homes)
         return Ok(())
     }
     ui.code_font(root.ui, letters())?
     ui.palette(root.ui, colours())?
-    let args = root.args()
-    let start = desk.start(if args.first() == Some("window") { args.get(1) ?? "" } else { "" })
     let say = |s: desk.Say| {
         root.stdout.print(desk.line(s))
     }
-    let mut notes = vault.load(fs)?
-    // an empty folder gets two notes that show what there is
-    if notes.notes.is_empty() && notes.folders.is_empty() {
-        for (p, text) in welcome() { disk.write(fs, p, text)? }
-        notes = vault.load(fs)?
+    let mut each: List[(Str, vault.Vault)] = []
+    let mut kept_in: List[disk.Place] = []
+    for (name, fs) in homes.all {
+        let mut notes = vault.load(fs)?
+        // an empty folder on its own gets two notes that show what there is
+        if homes.all.len() == 1 && notes.notes.is_empty() && notes.folders.is_empty() {
+            for (p, text) in welcome() { disk.write(fs, p, text)? }
+            notes = vault.load(fs)?
+        }
+        each.push((name, notes))
+        kept_in.push(disk.Place { name, fs, keeper: disk.keeper(fs, notes) })
     }
-    let mut first = state.launch(notes, fonts.load())
+    let mut first = state.launch(vault.together(each), fonts.load())
     if first.vault.find("Welcome.md").is_some() { first.visit("Welcome.md") }
     (first.back, first.recent) = ([], first.open.map(|p| [p]) ?? [])
     first.begin(start)
+    first.shape()
     let seen = shared(first.seen())
-    if start.folder != "" { say(desk.Keep(seen.get())) }
+    if !start.homes.is_empty() { say(desk.Keep(seen.get())) }
     let orders: Chan[disk.Order] = channel(256)
     let inbox: Chan[window.Msg] = channel(16)
     let tasks: Chan[state.Task] = channel(16)
     let closed: Chan[()] = channel(0)
     let kept: Shared[Result[(), IoError]] = shared(Ok(()))
     let end: Shared[Result[(), IoError]] = shared(Ok(()))
-    let keeper = disk.keeper(fs, notes)
     // once the window is gone nobody hears the news
     let open = atomic(1)
     group all {
-        all.go(|| kept.set(disk.keep(fs, clock, keeper, orders, |n| if open.get() == 1 {
+        all.go(|| kept.set(disk.keep(clock, kept_in, orders, |name, n| if open.get() == 1 {
             select {
-                inbox.send(window.News(n)) => {},
+                inbox.send(window.News(name, n)) => {},
                 closed.recv() => {},
             }
         })))
@@ -125,7 +139,7 @@ fn main(root: Root) -> Result[(), IoError] {
                 a.tasks = []
                 for o in a.orders { orders.send(o) }
                 a.orders = []
-                if start.folder != "" && a.seen() != seen.get() {
+                if !start.homes.is_empty() && a.seen() != seen.get() {
                     seen.set(a.seen())
                     say(desk.Keep(a.seen()))
                 }

@@ -17,6 +17,68 @@ pub struct Vault {
     // sorted by their paths
     pub notes: List[Note],
     pub folders: List[Str],
+    // when several folders are open, their names, which every path begins
+    // with; none when there is only one
+    pub roots: List[Str],
+}
+
+// The folders on the disk that notes are in, each by its name.
+pub struct Homes {
+    pub all: List[(Str, Fs)],
+}
+
+// Where a path is: the folder it is in, and its path there.
+pub fn at(self: Homes, p: Str) -> Result[(Fs, Str), IoError] {
+    if let [(_, fs)] = self.all { return Ok((fs, p)) }
+    let (root, rest) = split(p)
+    match self.all.find(|h| h.0 == root) {
+        Some((_, fs)) => Ok((fs, rest)),
+        None => Err(Failed("“{p}” is in none of the open folders")),
+    }
+}
+
+pub fn load_all(self: Homes) -> Result[Vault, IoError] {
+    let mut each: List[(Str, Vault)] = []
+    for (name, fs) in self.all { each.push((name, load(fs)?)) }
+    Ok(together(each))
+}
+
+// Several folders as one, each with its name before its paths.
+pub fn together(each: List[(Str, Vault)]) -> Vault {
+    if let [(_, v)] = each { return v }
+    let mut out = Vault { notes: [], folders: [], roots: each.map(|h| h.0) }
+    for (name, v) in each {
+        out.notes = out.notes + v.notes.map(|n| { n with path: within(name, n.path) })
+        out.folders = out.folders + [name] + v.folders.map(|f| within(name, f))
+    }
+    out.notes = out.notes.sort_by(|n| n.path)
+    out.folders = out.folders.sort()
+    out
+}
+
+// The first name in a path, and the rest.
+pub fn split(p: Str) -> (Str, Str) {
+    match p.index_of("/") {
+        Some(i) => (p.slice(0, i), p.slice(i + 1, p.len())),
+        None => (p, ""),
+    }
+}
+
+// Which of the open folders a path is in; "" when there is only one.
+pub fn root(self: Vault, p: Str) -> Str { if self.roots.is_empty() { "" } else { split(p).0 } }
+
+// The path that a person means by a name with a slash in it, or by one from the
+// top, in a note's own open folder unless it says another.
+pub fn placed(self: Vault, from: Str, p: Str) -> Str {
+    if self.roots.contains(split(p).0) { p } else { within(self.root(from), p) }
+}
+
+pub fn is_root(self: Vault, p: Str) -> Bool { self.roots.contains(p) }
+
+// Why a path is not a place for a note or a folder, when several are open.
+pub fn misplaced(self: Vault, p: Str) -> Option[Str] {
+    if self.roots.is_empty() || (self.roots.contains(split(p).0) && split(p).1 != "") { return None }
+    Some("“{p}” has to be in one of the open folders: {self.roots.join(", ")}.")
 }
 
 pub fn is_note(p: Str) -> Bool {
@@ -58,7 +120,7 @@ pub fn load(fs: Fs) -> Result[Vault, IoError] {
     for p in paths {
         if let Ok(text) = fs.read(p) { notes.push(Note { path: p, text }) }
     }
-    Ok(Vault { notes, folders })
+    Ok(Vault { notes, folders, roots: [] })
 }
 
 pub fn title(p: Str) -> Str { path.stem(p) }
@@ -176,9 +238,13 @@ fn in_line(line: Str, start: Int, mut out: List[Link]) {
 pub struct Names {
     // by the name without its ending, in small letters
     by: Map[Str, List[Str]],
+    roots: Bool,
 }
 
-pub fn names(paths: List[Str]) -> Names { Names { by: paths.group_by(|p| title(p).to_lower()) } }
+pub fn names(self: Vault) -> Names { self.names_as(|p| p) }
+
+// The same once each note is where `moved` says.
+fn names_as(self: Vault, moved: fn(Str) -> Str) -> Names { Names { by: self.notes.map(|n| moved(n.path)).group_by(|p| title(p).to_lower()), roots: !self.roots.is_empty() } }
 
 fn without_end(p: Str) -> Str {
     if is_note(p) { p.slice(0, p.len() - path.ext(p).len()) } else { p }
@@ -197,7 +263,11 @@ pub fn resolve(self: Names, from: Str, target: Str) -> Option[Str] {
         let low = without_end(p).to_lower()
         low == whole || low.ends_with("/{whole}")
     })
-    fits.min_by(|p| (p.split("/").len(), p))
+    // one that the whole path is of, then one in the same open folder, as when
+    // that is open alone
+    if self.roots && whole.contains("/") && let Some(p) = fits.find(|p| without_end(p).to_lower() == whole) { return Some(p) }
+    let own = if self.roots { fits.filter(|p| split(p).0 == split(from).0) } else { [] }
+    (if own.is_empty() { fits } else { own }).min_by(|p| (p.split("/").len(), p))
 }
 
 // A note that links to another, and the line it does so on.
@@ -218,7 +288,7 @@ fn line_at(s: Str, at: Int) -> (Int, Str) {
 }
 
 pub fn mentions(self: Vault, p: Str) -> List[Mention] {
-    let by = names(self.notes.map(|n| n.path))
+    let by = self.names()
     let mut out: List[Mention] = []
     for n in self.notes {
         if n.path == p { continue }
@@ -237,8 +307,8 @@ pub fn mentions(self: Vault, p: Str) -> List[Mention] {
 // What notes become when some of them move: each whose links have to say
 // another name, with its new text. `moved` gives a note's path afterwards.
 pub fn relinked(self: Vault, moved: fn(Str) -> Str) -> List[Note] {
-    let before = names(self.notes.map(|n| n.path))
-    let after = names(self.notes.map(|n| moved(n.path)))
+    let before = self.names()
+    let after = self.names_as(moved)
     let mut out: List[Note] = []
     for n in self.notes {
         let own = moved(n.path)
@@ -260,7 +330,11 @@ pub fn relinked(self: Vault, moved: fn(Str) -> Str) -> List[Note] {
 // The shortest name that leads to a note.
 pub fn shortest(by: Names, from: Str, to: Str) -> Str {
     let name = title(to)
-    if by.resolve(from, name) == Some(to) { name } else { without_end(to) }
+    if by.resolve(from, name) == Some(to) { return name }
+    // without the open folder's name, so that it is right when that is open
+    // alone
+    let rest = without_end(split(to).1)
+    if by.roots && by.resolve(from, rest) == Some(to) { rest } else { without_end(to) }
 }
 
 fn plain_target(from: Str, to: Str) -> Str {
@@ -331,7 +405,7 @@ pub fn heading(s: Str, name: Str) -> Option[Int] {
 
 fn some() -> Vault {
     let n = |p: Str, t: Str| Note { path: p, text: t }
-    Vault { notes: [n("a.md", "see [[b]] and [[x/c#Part|C]]"), n("b.md", "back to [a](a.md)\n[[C]]"), n("x/b.md", "`[[a]]` [[b]]"), n("x/c.md", "[up](../a.md)\n```\n[[a]]\n```")], folders: ["x"] }
+    Vault { notes: [n("a.md", "see [[b]] and [[x/c#Part|C]]"), n("b.md", "back to [a](a.md)\n[[C]]"), n("x/b.md", "`[[a]]` [[b]]"), n("x/c.md", "[up](../a.md)\n```\n[[a]]\n```")], folders: ["x"], roots: [] }
 }
 
 test "links" {
@@ -342,7 +416,7 @@ test "links" {
 }
 
 test "where links go" {
-    let by = names(some().notes.map(|n| n.path))
+    let by = some().names()
     assert_eq(by.resolve("a.md", "b"), Some("b.md"))
     assert_eq(by.resolve("x/c.md", "b"), Some("x/b.md"))
     assert_eq(by.resolve("a.md", "X/B"), Some("x/b.md"))
@@ -369,7 +443,7 @@ test "links follow a note that moves" {
 }
 
 test "search" {
-    let v = Vault { notes: [Note { path: "one.md", text: "Tea and\nmore tea" }, Note { path: "tea.md", text: "cups" }, Note { path: "x.md", text: "none" }], folders: [] }
+    let v = Vault { notes: [Note { path: "one.md", text: "Tea and\nmore tea" }, Note { path: "tea.md", text: "cups" }, Note { path: "x.md", text: "none" }], folders: [], roots: [] }
     assert_eq(v.search("TEA").map(|f| (f.path, f.count)), [("tea.md", 0), ("one.md", 2)])
     assert_eq(v.search("more tea").map(|f| (f.path, f.line, f.words)), [("one.md", 1, "more tea")])
     assert(v.search(" ").is_empty())
@@ -392,4 +466,21 @@ test "reading a folder" (fs: virtual Fs) {
     let v = load(fs) ?? panic("not read")
     assert_eq(v.notes.map(|n| n.path), ["b.md", "sub/a.md"])
     assert_eq(v.folders, ["sub"])
+}
+
+test "several folders" (fs: virtual Fs) {
+    for d in ["one", "two", "two/x"] { fs.make_dir(d) ?? panic("no folder") }
+    for (f, t) in [("one/Plan.md", "[[Tea]]"), ("two/x/Plan.md", ""), ("two/Tea.md", "[[Plan]]"), ("two/Plan.md", "")] { fs.write(f, t) ?? panic("no file") }
+    let h = Homes { all: [("Work", fs.under("one")), ("Home", fs.under("two"))] }
+    let v = h.load_all() ?? panic("not read")
+    assert_eq(v.notes.map(|n| n.path), ["Home/Plan.md", "Home/Tea.md", "Home/x/Plan.md", "Work/Plan.md"])
+    assert_eq(v.folders, ["Home", "Home/x", "Work"])
+    let by = v.names()
+    assert_eq(by.resolve("Home/Tea.md", "Plan"), Some("Home/Plan.md"))
+    assert_eq(by.resolve("Work/Plan.md", "Tea"), Some("Home/Tea.md"))
+    assert_eq((shortest(by, "Home/Tea.md", "Home/x/Plan.md"), shortest(by, "Home/Tea.md", "Work/Plan.md")), ("x/Plan", "Work/Plan"))
+    assert(v.misplaced("Plan 2.md").is_some() && v.misplaced("Work").is_some() && v.misplaced("Work/a.md").is_none())
+    let Ok((at, p)) = h.at("Home/x/Plan.md") else { panic("no place") }
+    assert_eq((p, at.exists(p)), ("x/Plan.md", true))
+    assert(h.at("Else/a.md").is_err())
 }

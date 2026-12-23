@@ -1,0 +1,135 @@
+// What is offered at the caret while something is typed: after a "/", what the
+// line can become or have in it, and after "[[", the notes it can lead to.
+use app/vault
+use ui
+
+pub enum Sign {
+    Slash,
+    Link,
+}
+
+// What was typed so far: its sign, where that is, and the words after it.
+pub struct Ask {
+    pub sign: Sign,
+    pub at: Int,
+    pub words: Str,
+}
+
+pub enum Choice {
+    // a command by its name
+    Command(Str),
+    // text to have there, and where in it the caret goes
+    Text(Str, Int),
+    Note(Str),
+}
+
+pub struct Offer {
+    pub icon: ui.Icon,
+    pub name: Str,
+    // how it is typed without the list, or where a note is
+    pub hint: Str,
+    pub what: Choice,
+}
+
+// What goes before a part that is put where `q` was asked: a new line, where
+// something is written in this one already.
+pub fn apart(s: Str, q: Ask) -> Str {
+    let from = match s.slice(0, q.at).last_index_of("\n") {
+        Some(i) => i + 1,
+        None => 0,
+    }
+    let had = s.slice(from, q.at).trim()
+    if had == "" || ["-", "*", "+", ">", "- [ ]"].contains(had) { return "" }
+    if ["- ", "* ", "+ ", "1. "].any(|sign| had.starts_with(sign)) { "\n" } else { "\n\n" }
+}
+
+// What the text before the caret asks for.
+pub fn ask(s: Str, caret: Int) -> Option[Ask] {
+    let from = match s.slice(0, caret).last_index_of("\n") {
+        Some(i) => i + 1,
+        None => 0,
+    }
+    let line = s.slice(from, caret)
+    if let Some(i) = line.last_index_of("[[") && !line.slice(i, line.len()).contains("]]") {
+        let words = line.slice(i + 2, line.len())
+        // what comes after these is not a note's name
+        return if words.contains("|") || words.contains("#") { None } else { Some(Ask { sign: Link, at: from + i, words }) }
+    }
+    let i = line.last_index_of("/")?
+    // not in `and/or` or a path
+    if i > 0 && ![" ", "\t"].contains(line.slice(i - 1, i)) { return None }
+    let words = line.slice(i + 1, line.len())
+    if words.len() > 24 || words.starts_with(" ") { None } else { Some(Ask { sign: Slash, at: from + i, words }) }
+}
+
+fn kinds() -> List[(Offer, Str)] {
+    let of = |icon: ui.Icon, name: Str, hint: Str, what: Choice, also: Str| (Offer { icon, name, hint, what }, also)
+    [
+        of(ui.Letters("H1"), "Heading 1", "#", Command("h1"), "title"),
+        of(ui.Letters("H2"), "Heading 2", "##", Command("h2"), "title"),
+        of(ui.Letters("H3"), "Heading 3", "###", Command("h3"), "title"),
+        of(ui.Bullets, "List", "-", Command("list"), "bullets"),
+        of(ui.Numbers, "Numbered list", "1.", Command("numbers"), "ordered"),
+        of(ui.Ticks, "To-do", "- [ ]", Command("todo"), "do task check box"),
+        of(ui.Quote, "Quote", ">", Command("quote"), ""),
+        of(ui.Link, "Link to a note", "[[", Text("[[", 2), "page"),
+        of(ui.Code, "Code block", "```", Command("code-block"), ""),
+        of(ui.Sum, "Formula", "$$", Command("formula-block"), "math latex equation"),
+        of(ui.Table, "Table", "|", Text("| Name | Value |\n|------|-------|\n|      |       |", 2), ""),
+        of(ui.Info, "Callout", "> [!note]", Text("> [!note] ", 10), "tip warning box"),
+        of(ui.Minus, "Divider", "---", Text("---\n", 4), "line rule"),
+    ]
+}
+
+// Those of the notes, `recent` first, whose names have the words, best first.
+fn notes(v: vault.Vault, recent: List[Str], open: Option[Str], words: Str) -> List[Offer] {
+    let w = words.trim().to_lower()
+    let all = recent + v.notes.map(|n| n.path).filter(|p| !recent.contains(p))
+    all.filter(|p| open != Some(p) && v.find(p).is_some()).flat_map(|p| {
+        let name = vault.title(p).to_lower()
+        match name.index_of(w) {
+            Some(0) => [(0, p)],
+            Some(i) if name.slice(i - 1, i) == " " => [(1, p)],
+            Some(_) => [(2, p)],
+            None => [],
+        }
+    }).sort_by(|x| x.0).take(8).map(|x| Offer { icon: ui.Document, name: vault.title(x.1), hint: vault.folder(x.1), what: Note(x.1) })
+}
+
+pub fn offers(q: Ask, v: vault.Vault, recent: List[Str], open: Option[Str]) -> List[Offer] {
+    match q.sign {
+        Link => notes(v, recent, open, q.words),
+        Slash => {
+            let w = q.words.trim().to_lower()
+            let starts = |s: Str| s.to_lower().split(" ").any(|p| p.starts_with(w))
+            kinds().filter(|k| k.0.name.to_lower().starts_with(w) || starts(k.0.name) || (w != "" && starts(k.1))).map(|k| k.0)
+        },
+    }
+}
+
+test "what is asked for" {
+    let q = |s: Str| ask(s, s.len()).map(|a| (a.sign, a.at, a.words))
+    assert_eq(q("a\n/he"), Some((Slash, 2, "he")))
+    assert_eq(q("say /"), Some((Slash, 4, "")))
+    assert_eq((q("and/or"), q("a / b"), q("/x\n")), (None, None, None))
+    assert_eq(q("see [[Tea ti"), Some((Link, 4, "Tea ti")))
+    assert_eq((q("see [[Tea]] or"), q("[[Tea#h"), q("")), (None, None, None))
+}
+
+test "where a part goes" {
+    let at = |s: Str| apart(s, Ask { sign: Slash, at: s.len(), words: "" })
+    assert_eq((at("a\n"), at("- "), at("a\nb "), at("- b ")), ("", "", "\n\n", "\n"))
+}
+
+test "what is offered" {
+    let none = vault.Vault { notes: [], folders: [], roots: [] }
+    let named = |s: Str| offers(Ask { sign: Slash, at: 0, words: s }, none, [], None).map(|o| o.name)
+    assert_eq(named("").len(), 13)
+    assert_eq(named("head"), ["Heading 1", "Heading 2", "Heading 3"])
+    assert_eq((named("do"), named("math"), named("zz")), (["To-do"], ["Formula"], []))
+    let v = { none with notes: ["Home/A tea.md", "Rum.md", "Steam.md", "Work/Tea time.md"].map(|p| vault.Note { path: p, text: "" }) }
+    let found = |s: Str| offers(Ask { sign: Link, at: 0, words: s }, v, ["Steam.md"], Some("Rum.md")).map(|o| (o.name, o.hint))
+    assert_eq(found("tea"), [("Tea time", "Work"), ("A tea", "Home"), ("Steam", "")])
+    assert_eq(found("").get(0), Some(("Steam", "")))
+    assert_eq(found("rum"), [])
+}
