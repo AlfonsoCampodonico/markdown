@@ -1,0 +1,49 @@
+// How long the app takes to do what it does most, without drawing:
+//   limen build bench.lmn -o _build/bench && _build/bench --grant fs=EMPTY-FOLDER
+// The folder gets 1,000 notes of about 1.5 KB, and a long one.
+use app/state
+use app/vault
+use app/window
+use page/fonts
+use text
+use ui
+
+fn note(i: Int) -> Str {
+    let part = "Some **words** about the plan, with a link to [[Note {(i * 7) % 1000}]] and a formula $x^2 + \\frac\{a\}\{b\}$. #tag{i % 20}\n\n- [ ] one thing\n- [x] another, with `code`\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n"
+    "# Note {i}\n\n" + text.repeat("## Part\n\n" + part, 8)
+}
+
+fn main(root: Root) -> Result[(), IoError] {
+    let (fs, clock, out) = (root.fs, root.clock, root.stdout)
+    for i in 0..<1000 { fs.write("Note {i}.md", note(i))? }
+    fs.write("Long.md", text.repeat(note(1), 100))?
+    let say = |name: Str, from: Int[ns], times: Int| {
+        let us = (clock.now_ns() - from) / 1000ns / times
+        out.print("{name}: {us / 1000}.{text.pad_left("{us % 1000}", 3, "0")} ms")
+    }
+    let mut t = clock.now_ns()
+    let notes = vault.load(fs)?
+    say("read 1,001 notes", t, 1)
+    t = clock.now_ns()
+    let mut a = state.launch(notes, fonts.load())
+    window.step(mut a, window.Hear(ui.Sized(450.0, 650.0)))
+    let _ = window.view(a)
+    say("start with them", t, 1)
+    for p in ["Note 5.md", "Long.md"] {
+        t = clock.now_ns()
+        a.visit(p)
+        let _ = window.view(a)
+        say("open {p}, {a.text().len() / 1000} KB", t, 1)
+        t = clock.now_ns()
+        for k in 0..<20 {
+            window.step(mut a, window.Wrote("x" + a.text(), k + 1, k + 1))
+            let _ = window.view(a)
+        }
+        say("a letter typed in it", t, 20)
+    }
+    t = clock.now_ns()
+    window.step(mut a, window.Search("another code"))
+    let _ = window.view(a)
+    say("search all, {a.found.len()} found", t, 1)
+    Ok(())
+}

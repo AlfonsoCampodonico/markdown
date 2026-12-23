@@ -112,6 +112,9 @@ pub fn margin() -> Float { 28.0 }
 
 pub fn top() -> Float { 24.0 }
 
+// The line under the page, which has the number of words.
+pub fn foot() -> Float { 24.0 }
+
 // How wide the text is: no wider than is good to read.
 pub fn measure(self: App) -> Float {
     let room = self.width - margin() * 2.0
@@ -125,7 +128,7 @@ pub fn left(self: App) -> Float {
     if spare < margin() { margin() } else { spare }
 }
 
-fn full(self: App) -> Float { top() + self.page.height + self.tail.height + self.size * 4.0 }
+fn full(self: App) -> Float { top() + self.page.height + self.tail.height + self.size * 2.0 + foot() }
 
 pub fn scroll_to(mut self: App, y: Float) {
     let most = self.full() - self.height
@@ -142,6 +145,13 @@ pub fn set(mut self: App) {
     self.scroll_to(self.scroll)
 }
 
+// Text that Markdown shows as it is.
+fn literal(s: Str) -> Str {
+    let mut out = s
+    for sign in ["\\", "`", "*", "_", "[", "]", "<", "~", "=", "$", "#", "&"] { out = out.replace(sign, "\\{sign}") }
+    out
+}
+
 // The notes that link here, under the note.
 pub fn set_tail(mut self: App) {
     let mut s = ""
@@ -149,7 +159,7 @@ pub fn set_tail(mut self: App) {
         let all = self.vault.mentions(p)
         if !all.is_empty() {
             s = "---\n\n###### Linked from\n\n"
-            for m in all { s = s + "- [{vault.title(m.path)}](</{m.path}>) {vault.bare(m.words).replace("[", "\\[").replace("*", "\\*").replace("_", "\\_")}\n" }
+            for m in all { s = s + "- [{vault.title(m.path)}](</{m.path}>) {literal(vault.bare(m.words))}\n" }
         }
     }
     let doc = blocks.parse("\n" + s)
@@ -164,7 +174,7 @@ pub fn follow(mut self: App) {
     let Some(s) = self.page.at_line(line_of(self.text(), self.to)) else { return }
     let y = top() + s.y
     let end = y + s.slab.height
-    if y < self.scroll || (end > self.scroll + self.height && y > self.scroll + self.height * 0.3) { self.scroll_to(y - self.height * 0.3) }
+    if y < self.scroll || (end > self.scroll + self.height - foot() && y > self.scroll + self.height * 0.3) { self.scroll_to(y - self.height * 0.3) }
 }
 
 // ---------- going to a note ----------
