@@ -1,0 +1,625 @@
+// Where a note's blocks go on the page, and what in them can be clicked.
+use md/blocks
+use md/inline
+use md/math
+use page/fonts
+use page/formula
+use page/marks
+use ui
+
+// What a click leads to.
+pub enum Target {
+    Web(Str),
+    // a note, and a heading in it
+    Note(Str, Str),
+    Tag(Str),
+    // the box to tick on this line, counted from the chunk's first
+    Toggle(Int),
+}
+
+pub struct Hit {
+    pub x: Float,
+    pub y: Float,
+    pub width: Float,
+    pub height: Float,
+    pub to: Target,
+}
+
+// Something laid out, from its top left corner.
+pub struct Flow {
+    pub height: Float,
+    // the line its first text stands on
+    pub first: Float,
+    pub marks: List[marks.Mark],
+    pub hits: List[Hit],
+}
+
+pub struct Paper {
+    pub fonts: fonts.Fonts,
+    pub size: Float,
+    pub refs: Map[Str, Str],
+}
+
+// How a run of text looks.
+struct Pen {
+    look: marks.Look,
+    size: Float,
+    ink: ui.Ink,
+    struck: Bool,
+    // what is behind it
+    ground: Option[ui.Ink],
+    to: Option[Target],
+}
+
+enum Bit {
+    Piece(marks.Box, Pen),
+    // where a line may break
+    Gap(Float, Pen),
+    End,
+}
+
+fn tint() -> ui.Ink { ui.Sheer(ui.Grey, 0.16) }
+
+fn hair() -> ui.Ink { ui.Sheer(ui.Grey, 0.4) }
+
+fn pen(p: Paper) -> Pen { Pen { look: marks.plain(), size: p.size, ink: ui.Plain, struck: false, ground: None, to: None } }
+
+fn nothing() -> Flow { Flow { height: 0.0, first: 0.0, marks: [], hits: [] } }
+
+fn add(mut a: Flow, b: Flow, dx: Float, dy: Float) {
+    for m in b.marks { a.marks.push(marks.moved(m, dx, dy)) }
+    for h in b.hits { a.hits.push({ h with x: h.x + dx, y: h.y + dy }) }
+}
+
+// ---------- text ----------
+
+fn glyphs(p: Paper, s: Str, at: Pen) -> marks.Box {
+    marks.Box { width: p.fonts.width(s, at.size, at.look), up: at.size * 0.75, down: at.size * 0.22, marks: [marks.Glyphs(0.0, 0.0, s, at.size, at.look, at.ink)] }
+}
+
+fn text(p: Paper, s: Str, at: Pen, width: Float, mut out: List[Bit]) {
+    for (i, word) in s.split(" ").with_index() {
+        if i > 0 { out.push(Gap(p.fonts.width(" ", at.size, at.look), at)) }
+        if word == "" { continue }
+        let b = glyphs(p, word, at)
+        if b.width <= width {
+            out.push(Piece(b, at))
+            continue
+        }
+        // a word longer than the line breaks where it must
+        let mut part = ""
+        for c in word.chars() {
+            if part != "" && p.fonts.width(part + c, at.size, at.look) > width {
+                out.push(Piece(glyphs(p, part, at), at))
+                part = ""
+            }
+            part = part + c
+        }
+        out.push(Piece(glyphs(p, part, at), at))
+    }
+}
+
+fn bits(p: Paper, spans: List[inline.Span], at: Pen, width: Float, mut out: List[Bit]) {
+    for s in spans {
+        match s {
+            inline.Plain(t) => text(p, t, at, width, mut out),
+            inline.Strong(x) => bits(p, x, { at with look: { at.look with bold: true } }, width, mut out),
+            inline.Slanted(x) => bits(p, x, { at with look: { at.look with italic: true } }, width, mut out),
+            inline.Struck(x) => bits(p, x, { at with struck: true, ink: ui.Faint }, width, mut out),
+            inline.Marked(x) => bits(p, x, { at with ground: Some(ui.Sheer(ui.Yellow, 0.35)) }, width, mut out),
+            inline.Code(t) => {
+                let code = { at with look: { at.look with code: true, italic: false }, size: at.size * 0.88, ground: Some(tint()) }
+                let pad = Piece(marks.space(at.size * 0.22), code)
+                out.push(pad)
+                text(p, t, code, width - at.size, mut out)
+                out.push(pad)
+            },
+            inline.Formula(t) => {
+                let b = formula.set(math.parse(t), formula.Style { fonts: p.fonts, size: at.size, open: false, ink: at.ink })
+                out.push(Piece(b, at))
+            },
+            inline.Link(url, x) => {
+                // `[x](Other note.md)` is a note
+                let to = link(url)
+                bits(p, x, { at with ink: ui.Accent, to: Some(to) }, width, mut out)
+            },
+            inline.Wiki(note, heading, shown) => text(p, shown, { at with ink: ui.Accent, to: Some(Note(note, heading)) }, width, mut out),
+            inline.Tag(t) => text(p, "#{t}", { at with ink: ui.Accent, ground: Some(ui.Sheer(ui.Accent, 0.12)), to: Some(Tag(t)) }, width, mut out),
+            inline.Picture(url, shown) => {
+                let to = link(url)
+                text(p, "▣\u{a0}" + shown, { at with ink: ui.Faint, ground: Some(tint()), to: Some(to) }, width, mut out)
+            },
+            inline.Break => out.push(End),
+        }
+    }
+}
+
+fn is_web(url: Str) -> Bool { url.contains("://") || url.starts_with("mailto:") || url.starts_with("tel:") }
+
+fn link(url: Str) -> Target {
+    if is_web(url) { return Web(url) }
+    let (path, heading) = match url.index_of("#") {
+        Some(i) => (url.slice(0, i), url.slice(i + 1, url.len())),
+        None => (url, ""),
+    }
+    Note(path.replace("%20", " "), heading.replace("%20", " ").replace("-", " "))
+}
+
+// A line's pieces, each with its place.
+fn finish(p: Paper, line: List[(Float, Bit)], used: Float, width: Float, side: blocks.Side, size: Float, mut out: Flow) {
+    let mut up = size * 0.75
+    let mut down = size * 0.22
+    for (_, b) in line {
+        if let Piece(box, _) = b {
+            up = marks.larger(up, box.up)
+            down = marks.larger(down, box.down)
+        }
+    }
+    let height = marks.larger(size * 1.55, up + down + size * 0.4)
+    let base = out.height + (height - up - down) / 2.0 + up
+    if out.height == 0.0 { out.first = base }
+    let shift = match side {
+        blocks.Left => 0.0,
+        blocks.Middle => (width - used) / 2.0,
+        blocks.Right => width - used,
+    }
+    for (x, b) in line {
+        let x = x + shift
+        let (w, at) = match b {
+            Piece(box, at) => (box.width, at),
+            Gap(w, at) => (w, at),
+            End => (0.0, pen(p)),
+        }
+        if let Some(ink) = at.ground { out.marks.push(marks.Patch(x, base - size * 0.95, w, size * 1.25, ink)) }
+        if let Piece(box, _) = b {
+            for m in box.marks { out.marks.push(marks.moved(m, x, base)) }
+        }
+        if at.struck { out.marks.push(marks.Patch(x, base - at.size * 0.28, w, marks.larger(1.0, at.size * 0.06), at.ink)) }
+        if let Some(to) = at.to { out.hits.push(Hit { x, y: base - size, width: w, height: size * 1.4, to }) }
+    }
+    out.height = out.height + height
+}
+
+fn wrapped(p: Paper, all: List[Bit], width: Float, side: blocks.Side, size: Float) -> Flow {
+    let mut out = nothing()
+    let mut line: List[(Float, Bit)] = []
+    let mut x = 0.0
+    let mut i = 0
+    let mut gap: Option[(Float, Bit)] = None
+    while i < all.len() {
+        match all[i] {
+            Gap(w, _) => {
+                if !line.is_empty() { gap = Some((w, all[i])) }
+                i = i + 1
+            },
+            End => {
+                finish(p, line, x, width, side, size, mut out)
+                (line, x, gap) = ([], 0.0, None)
+                i = i + 1
+            },
+            Piece(_, _) => {
+                // pieces with no gap between them stay together
+                let mut e = i
+                let mut w = 0.0
+                while e < all.len() && let Piece(b, _) = all[e] && (e == i || w + b.width <= width) {
+                    w = w + b.width
+                    e = e + 1
+                }
+                let space = match gap {
+                    Some((g, _)) => g,
+                    None => 0.0,
+                }
+                if !line.is_empty() && x + space + w > width + 0.01 {
+                    finish(p, line, x, width, side, size, mut out)
+                    (line, x) = ([], 0.0)
+                } else if let Some((g, b)) = gap {
+                    line.push((x, b))
+                    x = x + g
+                }
+                gap = None
+                while i < e {
+                    if let Piece(b, _) = all[i] {
+                        line.push((x, all[i]))
+                        x = x + b.width
+                    }
+                    i = i + 1
+                }
+            },
+        }
+    }
+    if !line.is_empty() || out.height == 0.0 { finish(p, line, x, width, side, size, mut out) }
+    out
+}
+
+fn prose(p: Paper, s: Str, at: Pen, width: Float, side: blocks.Side) -> Flow {
+    let mut all: List[Bit] = []
+    bits(p, inline.parse(s, p.refs), at, width, mut all)
+    wrapped(p, all, width, side, at.size)
+}
+
+// ---------- blocks ----------
+
+// Blocks one under the other.
+fn column(p: Paper, bs: List[blocks.Block], at: Pen, width: Float, gap: Float, depth: Int) -> Flow {
+    let mut out = nothing()
+    for (i, b) in bs.with_index() {
+        let one = block(p, b, at, width, depth)
+        if i > 0 { out.height = out.height + gap } else { out.first = one.first }
+        add(mut out, one, 0.0, out.height)
+        out.height = out.height + one.height
+    }
+    out
+}
+
+fn heading_size(n: Int) -> Float { [1.85, 1.5, 1.25, 1.1, 1.0, 0.92].get(n - 1) ?? 1.0 }
+
+fn block(p: Paper, b: blocks.Block, at: Pen, width: Float, depth: Int) -> Flow {
+    let size = at.size
+    match b {
+        blocks.Heading(n, s) => prose(p, s, { at with size: size * heading_size(n), look: { at.look with bold: true }, ink: if n == 6 { ui.Faint } else { at.ink } }, width, blocks.Left),
+        blocks.Para(s) => prose(p, s, at, width, blocks.Left),
+        blocks.Fenced(_, s) => code(p, s, size * 0.88, width),
+        blocks.Formula(s) => display(p, s, at, width),
+        blocks.Quote(inner) => {
+            let pad = size * 1.1
+            let one = column(p, inner, at, width - pad, size * 0.6, depth)
+            let mut out = { nothing() with height: one.height, first: one.first }
+            out.marks.push(marks.Patch(0.0, 0.0, 3.0, one.height, hair()))
+            add(mut out, one, pad, 0.0)
+            out
+        },
+        blocks.Callout(kind, title, inner) => callout(p, kind, title, inner, at, width, depth),
+        blocks.Items(from, items) => list(p, from, items, at, width, depth),
+        blocks.Table(g) => table(p, g, at, width),
+        blocks.Rule => { nothing() with height: size, first: size / 2.0, marks: [marks.Patch(0.0, size / 2.0, width, 1.0, hair())] },
+        blocks.Front(fields) => properties(p, fields, at, width),
+    }
+}
+
+fn code(p: Paper, s: Str, size: Float, width: Float) -> Flow {
+    let pad = size * 0.9
+    let look = { marks.plain() with code: true }
+    let one = p.fonts.width("x", size, look)
+    let room = ((width - pad * 2.0) / one).to_int().max(8)
+    let step = size * 1.5
+    let mut out = nothing()
+    let mut y = pad
+    for line in s.split("\n") {
+        let cs = line.replace("\t", "    ").chars()
+        for part in if cs.is_empty() { [[]] } else { cs.chunks(room) } {
+            if out.first == 0.0 { out.first = y + step * 0.5 + size * 0.3555 }
+            let words = part.join("")
+            if words.trim() != "" { out.marks.push(marks.Glyphs(pad, y + step * 0.5 + size * 0.3555, words, size, look, ui.Plain)) }
+            y = y + step
+        }
+    }
+    out.height = y + pad
+    out.marks = [marks.Patch(0.0, 0.0, width, out.height, tint())] + out.marks
+    out
+}
+
+fn display(p: Paper, s: Str, at: Pen, width: Float) -> Flow {
+    let tree = math.parse(s)
+    let size = at.size * 1.1
+    let set = |size: Float| formula.set(tree, formula.Style { fonts: p.fonts, size, open: true, ink: at.ink })
+    let mut b = set(size)
+    // a formula wider than the page is made to fit
+    if b.width > width { b = set(marks.larger(size * width / b.width, size * 0.45)) }
+    let pad = at.size * 0.35
+    let base = pad + b.up
+    let x = marks.larger((width - b.width) / 2.0, 0.0)
+    Flow { height: b.up + b.down + pad * 2.0, first: base, marks: b.marks.map(|m| marks.moved(m, x, base)), hits: [] }
+}
+
+fn colour(kind: Str) -> ui.Ink {
+    match kind {
+        "tip" | "hint" | "success" | "check" | "done" => ui.Green,
+        "warning" | "caution" | "attention" | "question" | "help" | "faq" => ui.Orange,
+        "danger" | "error" | "bug" | "failure" | "fail" | "missing" => ui.Red,
+        "important" | "example" => ui.Purple,
+        "quote" | "cite" => ui.Grey,
+        _ => ui.Blue,
+    }
+}
+
+fn callout(p: Paper, kind: Str, title: Str, inner: List[blocks.Block], at: Pen, width: Float, depth: Int) -> Flow {
+    let ink = colour(kind)
+    let pad = at.size * 0.9
+    let title = if title == "" { kind.slice(0, 1).to_upper() + kind.slice(1, kind.len()) } else { title }
+    let head = prose(p, title, { at with look: { at.look with bold: true }, ink: ink }, width - pad * 2.0, blocks.Left)
+    let rest = column(p, inner, at, width - pad * 2.0, at.size * 0.6, depth)
+    let height = head.height + rest.height + pad * 1.4
+    let mut out = { nothing() with height: height, first: head.first + pad * 0.7 }
+    out.marks.push(marks.Patch(0.0, 0.0, width, height, ui.Sheer(ink, 0.12)))
+    out.marks.push(marks.Patch(0.0, 0.0, 3.0, height, ink))
+    add(mut out, head, pad, pad * 0.7)
+    add(mut out, rest, pad, pad * 0.7 + head.height)
+    out
+}
+
+fn list(p: Paper, from: Option[Int], items: List[blocks.Item], at: Pen, width: Float, depth: Int) -> Flow {
+    let size = at.size
+    // room for the widest number
+    let last = "{from ?? 1 + items.len()}."
+    let pad = marks.larger(size * 1.6, p.fonts.width(last, size, at.look) + size * 0.7)
+    let mut out = nothing()
+    for (i, item) in items.with_index() {
+        // a list with paragraphs in its items has more room between them
+        let done = item.done == Some(true)
+        let own = if done { { at with ink: ui.Faint, struck: true } } else { at }
+        let body = column(p, item.blocks, own, width - pad, size * 0.4, depth + 1)
+        let height = marks.larger(body.height, size * 1.55)
+        let first = if body.first > 0.0 { body.first } else { size * 1.1 }
+        if i > 0 { out.height = out.height + size * 0.15 } else { out.first = first }
+        let y = out.height + first
+        match (item.done, from) {
+            (Some(on), _) => {
+                let side = size * 0.95
+                let (x, top) = (pad - side - size * 0.45, y - size * 0.83)
+                if on {
+                    out.marks.push(marks.Patch(x, top, side, side, ui.Accent))
+                    out.marks.push(marks.Line([(x + side * 0.22, top + side * 0.52), (x + side * 0.43, top + side * 0.73), (x + side * 0.78, top + side * 0.28)], size * 0.11, ui.Rgb(255, 255, 255)))
+                } else {
+                    out.marks.push(marks.Line([(x, top), (x + side, top), (x + side, top + side), (x, top + side), (x, top)], 1.2, ui.Faint))
+                }
+                out.hits.push(Hit { x: x - size * 0.2, y: top - size * 0.2, width: side + size * 0.4, height: side + size * 0.4, to: Toggle(item.line) })
+            },
+            (None, Some(n)) => {
+                let s = "{n + i}."
+                out.marks.push(marks.Glyphs(pad - size * 0.45 - p.fonts.width(s, size, marks.plain()), y, s, size, marks.plain(), ui.Faint))
+            },
+            (None, None) => {
+                let (x, dot) = (pad - size * 0.75, y - size * 0.28)
+                match depth % 3 {
+                    0 => out.marks.push(marks.Dot(x, dot, size * 0.15, ui.Faint)),
+                    1 => out.marks.push(marks.Circle(x, dot, size * 0.15, 1.0, ui.Faint)),
+                    _ => out.marks.push(marks.Patch(x - size * 0.13, dot - size * 0.13, size * 0.26, size * 0.26, ui.Faint)),
+                }
+            },
+        }
+        add(mut out, body, pad, out.height)
+        out.height = out.height + height
+    }
+    out
+}
+
+// How wide a cell wants to be, and how wide it has to be for its longest
+// word.
+fn wants(all: List[Bit]) -> (Float, Float) {
+    let mut line = 0.0
+    let mut most = 0.0
+    let mut word = 0.0
+    let mut least = 0.0
+    for b in all {
+        match b {
+            Piece(box, _) => {
+                line = line + box.width
+                word = word + box.width
+            },
+            Gap(w, _) => {
+                line = line + w
+                word = 0.0
+            },
+            End => {
+                line = 0.0
+                word = 0.0
+            },
+        }
+        most = marks.larger(most, line)
+        least = marks.larger(least, word)
+    }
+    (most, least)
+}
+
+fn table(p: Paper, g: blocks.Grid, at: Pen, width: Float) -> Flow {
+    let size = at.size
+    let pad = size * 0.6
+    let columns = g.head.len()
+    let room = marks.larger(width - pad * 2.0 * columns.to_float(), size * columns.to_float())
+    let rows = ([g.head] + g.rows).with_index().map(|r| r.1.map(|s| {
+        let own = if r.0 == 0 { { at with look: { at.look with bold: true } } } else { at }
+        let mut all: List[Bit] = []
+        bits(p, inline.parse(s, p.refs), own, room, mut all)
+        all
+    }))
+    let mut most: List[Float] = []
+    let mut least: List[Float] = []
+    for c in 0..<columns {
+        let mut m = size
+        let mut l = size
+        for r in rows {
+            let (a, b) = wants(r[c])
+            m = marks.larger(m, a)
+            l = marks.larger(l, b)
+        }
+        most.push(m)
+        least.push(marks.smaller(l, room * 0.6))
+    }
+    let sum = |xs: List[Float]| xs.fold(0.0, |a, b| a + b)
+    let (all, floor) = (sum(most), sum(least))
+    // what is left after every column's longest word goes to those that want it
+    let widths = if all <= room {
+        most
+    } else if floor >= room {
+        least.map(|w| w * room / floor)
+    } else {
+        most.zip(least).map(|w| w.1 + (w.0 - w.1) * (room - floor) / (all - floor))
+    }
+    let squeezed = all > room
+    let whole = sum(widths) + pad * 2.0 * columns.to_float()
+    let mut out = nothing()
+    for (i, r) in rows.with_index() {
+        let look = if i == 0 { { at with look: { at.look with bold: true } } } else { at }
+        let texts = if i == 0 { g.head } else { g.rows[i - 1] }
+        let cells = r.with_index().map(|c| {
+            let mut all = c.1
+            // a word too long for its column breaks in it
+            if squeezed {
+                all = []
+                bits(p, inline.parse(texts[c.0], p.refs), look, widths[c.0], mut all)
+            }
+            wrapped(p, all, widths[c.0] + 0.5, g.sides[c.0], size)
+        })
+        let height = cells.fold(size, |h, c| marks.larger(h, c.height)) + size * 0.4
+        if i == 0 { out.marks.push(marks.Patch(0.0, 0.0, whole, height, tint())) }
+        let mut x = pad
+        for (c, one) in cells.with_index() {
+            add(mut out, one, x, out.height + size * 0.2)
+            x = x + widths[c] + pad * 2.0
+        }
+        if i == 0 { out.first = cells[0].first + size * 0.2 }
+        out.height = out.height + height
+        out.marks.push(marks.Patch(0.0, out.height - 0.5, whole, 1.0, hair()))
+    }
+    out
+}
+
+fn properties(p: Paper, fields: List[(Str, Str)], at: Pen, width: Float) -> Flow {
+    let small = { at with size: at.size * 0.88 }
+    let names = marks.smaller(fields.fold(0.0, |w, f| marks.larger(w, p.fonts.width(f.0, small.size, small.look))), width * 0.4)
+    let pad = at.size * 0.7
+    let mut out = { nothing() with height: pad * 0.6 }
+    for (key, value) in fields {
+        let one = wrapped(p, {
+            let mut all: List[Bit] = []
+            text(p, value, small, width - names - pad * 4.0, mut all)
+            all
+        }, width - names - pad * 4.0, blocks.Left, small.size)
+        out.marks.push(marks.Glyphs(pad, out.height + one.first, key, small.size, small.look, ui.Faint))
+        add(mut out, one, names + pad * 2.5, out.height)
+        out.height = out.height + one.height
+    }
+    out.height = out.height + pad * 0.6
+    out.first = at.size
+    out.marks = [marks.Patch(0.0, 0.0, width, out.height, tint())] + out.marks
+    out
+}
+
+// ---------- a page ----------
+
+// A block of the page, made ready to be drawn.
+pub struct Slab {
+    pub height: Float,
+    pub picture: ui.Picture,
+    pub hits: List[Hit],
+}
+
+pub struct Placed {
+    pub y: Float,
+    // its lines in the text: the first, and the one after the last
+    pub line: Int,
+    pub end: Int,
+    pub slab: Slab,
+}
+
+pub struct Page {
+    pub slabs: List[Placed],
+    pub height: Float,
+    // what the slabs were made with, and each by its text
+    width: Float,
+    size: Float,
+    refs: Map[Str, Str],
+    made: Map[Str, Slab],
+}
+
+pub fn blank() -> Page { Page { slabs: [], height: 0.0, width: 0.0, size: 0.0, refs: map(), made: map() } }
+
+fn slab(p: Paper, b: blocks.Block, width: Float) -> Slab {
+    let one = block(p, b, pen(p), width, 0)
+    let (above, below) = match b {
+        blocks.Heading(n, _) => (if n < 3 { 0.7 } else { 0.5 }, 0.25),
+        blocks.Rule => (0.0, 0.3),
+        _ => (0.0, 0.75),
+    }
+    let top = p.size * above
+    // a little more on every side, for what leans out of its box
+    let height = top + one.height + p.size * below
+    let shapes = one.marks.map(|m| marks.shape(marks.moved(m, 2.0, top)))
+    Slab { height, picture: ui.picture(width + 4.0, height, shapes), hits: one.hits.map(|h| { h with y: h.y + top }) }
+}
+
+// Lays out a note. What `before` has of the same text and width is kept.
+pub fn page(p: Paper, doc: blocks.Doc, width: Float, before: Page) -> Page {
+    let same = before.width == width && before.size == p.size && before.refs == p.refs
+    let mut made: Map[Str, Slab] = map()
+    let mut out: List[Placed] = []
+    let mut y = 0.0
+    for c in doc.chunks {
+        let had = if same { before.made.get(c.source) } else { None }
+        let one = made.get(c.source) ?? (had ?? slab(p, c.block, width))
+        made[c.source] = one
+        out.push(Placed { y, line: c.line, end: c.end, slab: one })
+        y = y + one.height
+    }
+    Page { slabs: out, height: y, width, size: p.size, refs: p.refs, made }
+}
+
+// The slab whose lines hold this one, or the last before it.
+pub fn at_line(self: Page, line: Int) -> Option[Placed] {
+    let i = self.slabs.partition_point(|s| s.line <= line)
+    self.slabs.get(i - 1)
+}
+
+// What is at a point of the page, and the first line of its slab.
+pub fn hit(self: Page, x: Float, y: Float) -> Option[(Target, Int)] {
+    let s = self.slabs.get(self.slabs.partition_point(|s| s.y <= y) - 1)?
+    let h = s.slab.hits.find(|h| x >= h.x && x < h.x + h.width && y - s.y >= h.y && y - s.y < h.y + h.height)?
+    Some((h.to, s.line))
+}
+
+fn sheet(s: Str, width: Float) -> Page {
+    let doc = blocks.parse(s)
+    page(Paper { fonts: fonts.load(), size: 15.0, refs: doc.refs }, doc, width, blank())
+}
+
+fn one(s: Str, width: Float) -> Flow {
+    let p = Paper { fonts: fonts.load(), size: 15.0, refs: map() }
+    block(p, blocks.parse(s).chunks[0].block, pen(p), width, 0)
+}
+
+fn lines_of(f: Flow) -> List[Str] {
+    // texts by the line they stand on
+    let mut out: Map[Int, Str] = map()
+    for m in f.marks {
+        if let marks.Glyphs(_, y, s, _, _, _) = m {
+            let k = y.to_int()
+            out[k] = if out.contains(k) { out[k] + " " + s } else { s }
+        }
+    }
+    out.values()
+}
+
+test "lines break between words" {
+    assert_eq(lines_of(one("one two three four", 75.0)), ["one two", "three four"])
+    assert_eq(lines_of(one("a  \nb", 200.0)), ["a", "b"])
+    // no space, no break
+    assert_eq(lines_of(one("one **t**wo", 40.0)), ["one", "t wo"])
+    assert(lines_of(one("abcdefghijklmnopqrstuvwxyz", 60.0)).len() > 2)
+}
+
+test "nothing goes past the page's edge" {
+    let width = 300.0
+    let doc = "# A long heading that has to go on over two lines\n\n| a | b |\n|---|---|\n| many words in this one cell of the table | `code_that_is_long_and_has_no_space` |\n\n- [ ] item one with quite some words in it to break\n  1. inner\n\n> quote `code` goes on and on until the line is full"
+    let p = Paper { fonts: fonts.load(), size: 15.0, refs: map() }
+    for c in blocks.parse(doc).chunks {
+        for m in block(p, c.block, pen(p), width, 0).marks {
+            if let marks.Glyphs(x, _, s, size, look, _) = m { assert(x >= 0.0 && x + p.fonts.width(s, size, look) <= width + 1.0) }
+        }
+    }
+}
+
+test "what is clicked" {
+    let p = sheet("intro\n\n- [ ] do\n- [x] done\n\n[[Other#Part]] and [web](https://a.b)", 400.0)
+    let found = p.slabs.flat_map(|s| s.slab.hits.map(|h| p.hit(h.x + 1.0, s.y + h.y + 1.0))).distinct()
+    assert_eq(found, [Some((Toggle(0), 2)), Some((Toggle(1), 2)), Some((Note("Other", "Part"), 5)), Some((Web("https://a.b"), 5))])
+    assert_eq(p.hit(399.0, 1.0), None)
+}
+
+test "a block that did not change is kept" {
+    let first = sheet("one\n\ntwo", 200.0)
+    let doc = blocks.parse("zero\n\none\n\ntwo")
+    let next = page(Paper { fonts: fonts.load(), size: 15.0, refs: map() }, doc, 200.0, first)
+    assert_eq(next.slabs.map(|s| s.line), [0, 2, 4])
+    assert_eq(next.slabs[1].slab, first.slabs[0].slab)
+    assert_eq(next.at_line(3).map(|s| s.line), Some(2))
+}

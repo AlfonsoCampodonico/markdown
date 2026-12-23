@@ -1,0 +1,73 @@
+// What a page is drawn with: text on its line, lines and patches, and boxes
+// of them that go beside and above each other.
+use ui
+
+pub struct Look {
+    pub bold: Bool,
+    pub italic: Bool,
+    pub code: Bool,
+}
+
+pub enum Mark {
+    // where it starts, the line it stands on, the text, how tall
+    Glyphs(Float, Float, Str, Float, Look, ui.Ink),
+    Line(List[(Float, Float)], Float, ui.Ink),
+    Patch(Float, Float, Float, Float, ui.Ink),
+    Dot(Float, Float, Float, ui.Ink),
+    Circle(Float, Float, Float, Float, ui.Ink),
+}
+
+// Marks around a point on the line that text stands on: how far they go to
+// the right of it, above it and below it.
+pub struct Box {
+    pub width: Float,
+    pub up: Float,
+    pub down: Float,
+    pub marks: List[Mark],
+}
+
+pub fn plain() -> Look { Look { bold: false, italic: false, code: false } }
+
+pub fn empty() -> Box { Box { width: 0.0, up: 0.0, down: 0.0, marks: [] } }
+
+pub fn space(width: Float) -> Box { { empty() with width: width } }
+
+pub fn larger(a: Float, b: Float) -> Float {
+    if a > b { a } else { b }
+}
+
+pub fn smaller(a: Float, b: Float) -> Float {
+    if a < b { a } else { b }
+}
+
+pub fn moved(m: Mark, dx: Float, dy: Float) -> Mark {
+    match m {
+        Glyphs(x, y, s, size, look, ink) => Glyphs(x + dx, y + dy, s, size, look, ink),
+        Line(points, w, ink) => Line(points.map(|p| (p.0 + dx, p.1 + dy)), w, ink),
+        Patch(x, y, w, h, ink) => Patch(x + dx, y + dy, w, h, ink),
+        Dot(x, y, r, ink) => Dot(x + dx, y + dy, r, ink),
+        Circle(x, y, r, w, ink) => Circle(x + dx, y + dy, r, w, ink),
+    }
+}
+
+// Puts `b` in `a` so far from its start; it takes in how tall `b` is.
+pub fn put(mut a: Box, b: Box, dx: Float, dy: Float) {
+    for m in b.marks { a.marks.push(moved(m, dx, dy)) }
+    a.up = larger(a.up, b.up - dy)
+    a.down = larger(a.down, b.down + dy)
+    a.width = larger(a.width, dx + b.width)
+}
+
+pub fn shape(m: Mark) -> ui.Shape {
+    match m {
+        // the toolkit places text by the middle of its line
+        Glyphs(x, y, s, size, look, ink) => {
+            let middle = y - size * 0.3555
+            if look.code { ui.Coded(x, middle, s, size, look.bold, ui.Beside, ink) } else { ui.Lettered(x, middle, s, size, look.bold, look.italic, ui.Beside, ink) }
+        },
+        Line(points, w, ink) => ui.Stroke(points, w, ink),
+        Patch(x, y, w, h, ink) => ui.Box(x, y, w, h, ink),
+        Dot(x, y, r, ink) => ui.Disc(x, y, r, ink),
+        Circle(x, y, r, w, ink) => ui.Ring(x, y, r, w, ink),
+    }
+}

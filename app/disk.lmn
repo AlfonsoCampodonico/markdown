@@ -1,0 +1,347 @@
+// The notes' folder on the disk: one task writes what the window changes, and
+// looks for what other programs changed.
+//
+// A note that changed on both sides at once is never lost: the window's text
+// stays in its file, and the other goes beside it in a note of its own.
+use app/vault
+
+// What the window wants done.
+pub enum Order {
+    // a note's text, which of its texts this is, and the last text from the
+    // disk that the window had taken in when it was written
+    Write(Str, Str, Int, Int),
+    Move(Str, Str),
+    MakeDir(Str),
+    // into `.trash`, where a person can get it back
+    Discard(Str),
+}
+
+pub struct Change {
+    pub path: Str,
+    // None when it is gone
+    pub text: Option[Str],
+    // which of the disk's texts this is, and the last of the window's that
+    // was written before it
+    pub told: Int,
+    pub wrote: Int,
+}
+
+pub enum News {
+    Changed(List[Change], List[Str]),
+    Trouble(Str),
+    // everything is written
+    Saved,
+}
+
+// A note as the disk has it.
+struct Held {
+    text: Str,
+    stamp: Int,
+    size: Int,
+    told: Int,
+    wrote: Int,
+}
+
+struct Waiting {
+    text: Str,
+    wrote: Int,
+    heard: Int,
+}
+
+pub struct Keeper {
+    held: Map[Str, Held],
+    folders: List[Str],
+    waiting: Map[Str, Waiting],
+    // what the last failure said, so that it is said once
+    said: Str,
+}
+
+fn stamp(fs: Fs, p: Str) -> (Int, Int) {
+    match fs.info(p) {
+        Ok(i) => (i.modified_ms / 1ms, i.size),
+        Err(_) => (0, 0),
+    }
+}
+
+pub fn keeper(fs: Fs, v: vault.Vault) -> Keeper {
+    let mut k = Keeper { held: map(), folders: v.folders, waiting: map(), said: "" }
+    for n in v.notes {
+        let (at, size) = stamp(fs, n.path)
+        k.held[n.path] = Held { text: n.text, stamp: at, size, told: 0, wrote: 0 }
+    }
+    k
+}
+
+// In one step, so that a program that stops halfway leaves the old text.
+pub fn write(fs: Fs, p: Str, text: Str) -> Result[(), IoError] {
+    let part = vault.within(vault.folder(p), ".writing-{vault.title(p)}")
+    errdefer {
+        let _ = fs.remove(part)
+    }
+    fs.write(part, text)?
+    fs.rename(part, p)
+}
+
+// A name that is free on the disk, whatever the letters' case.
+fn beside(fs: Fs, p: Str, what: Str) -> Str {
+    let mut n = 1
+    while true {
+        let more = if n == 1 { "{vault.title(p)} ({what})" } else { "{vault.title(p)} ({what} {n})" }
+        let q = vault.within(vault.folder(p), "{more}.md")
+        if !fs.exists(q) { return q }
+        n = n + 1
+    }
+    p
+}
+
+pub fn take(mut self: Keeper, fs: Fs, o: Order) -> Result[(), IoError] {
+    match o {
+        Write(p, text, wrote, heard) => {
+            self.waiting[p] = Waiting { text, wrote, heard }
+            Ok(())
+        },
+        Move(from, to) => {
+            self.flush(fs)?
+            // `Plan.md` to `plan.md` is the same file on a Mac
+            if fs.exists(to) && from.to_lower() != to.to_lower() { return Err(Failed("“{to}” is there already")) }
+            fs.rename(from, to)?
+            let under = "{from}/"
+            let moved = |p: Str| if p == from { to } else if p.starts_with(under) { to + p.slice(from.len(), p.len()) } else { p }
+            self.held = map(self.held.entries().map(|e| (moved(e.0), e.1)))
+            self.folders = self.folders.map(moved)
+            Ok(())
+        },
+        MakeDir(p) => {
+            fs.make_dir(p)?
+            self.folders.push(p)
+            Ok(())
+        },
+        Discard(p) => {
+            self.flush(fs)?
+            discard(fs, p)?
+            self.held.remove(p)
+            let under = "{p}/"
+            self.held = self.held.filter(|q, _| !q.starts_with(under))
+            self.folders = self.folders.filter(|q| q != p && !q.starts_with(under))
+            Ok(())
+        },
+    }
+}
+
+fn discard(fs: Fs, p: Str) -> Result[(), IoError] {
+    if !fs.is_dir(".trash") { fs.make_dir(".trash")? }
+    let base = p.slice(if vault.folder(p) == "" { 0 } else { vault.folder(p).len() + 1 }, p.len())
+    let mut to = ".trash/{base}"
+    let mut n = 2
+    while fs.exists(to) {
+        to = if vault.is_note(base) { ".trash/{vault.title(base)} {n}.md" } else { ".trash/{base} {n}" }
+        n = n + 1
+    }
+    fs.rename(p, to)
+}
+
+pub fn is_idle(self: Keeper) -> Bool { self.waiting.is_empty() }
+
+// Writes what waits. What can't be written goes on waiting.
+pub fn flush(mut self: Keeper, fs: Fs) -> Result[(), IoError] {
+    for (p, w) in self.waiting.entries() {
+        let had = self.held.get(p)
+        let now = fs.read(p)
+        let theirs = match (now, had) {
+            // another program's, not told yet
+            (Ok(t), Some(h)) if t != h.text => Some(t),
+            // told, but the window wrote before it heard
+            (Ok(t), Some(h)) if h.told > w.heard => Some(t),
+            // a note of this name came meanwhile
+            (Ok(t), None) => Some(t),
+            _ => None,
+        }
+        if let Some(t) = theirs && t != w.text { write(fs, beside(fs, p, "other version"), t)? }
+        write(fs, p, w.text)?
+        let (at, size) = stamp(fs, p)
+        self.held[p] = Held { text: w.text, stamp: at, size, told: had?.told ?? 0, wrote: w.wrote }
+        self.waiting.remove(p)
+    }
+    Ok(())
+}
+
+// What other programs changed since the last look.
+pub fn look(mut self: Keeper, fs: Fs) -> Result[Option[News], IoError] {
+    let (paths, folders) = vault.list(fs)?
+    let mut out: List[Change] = []
+    let mut there: Map[Str, Bool] = map()
+    for p in paths {
+        there[p] = true
+        // its text is about to be written
+        if self.waiting.contains(p) { continue }
+        let (at, size) = stamp(fs, p)
+        let had = self.held.get(p)
+        if let Some(h) = had && h.stamp == at && h.size == size { continue }
+        let Ok(text) = fs.read(p) else { continue }
+        let told = had?.told ?? 0
+        let wrote = had?.wrote ?? 0
+        if had?.text == Some(text) {
+            self.held[p] = Held { text, stamp: at, size, told, wrote }
+            continue
+        }
+        self.held[p] = Held { text, stamp: at, size, told: told + 1, wrote }
+        out.push(Change { path: p, text: Some(text), told: told + 1, wrote })
+    }
+    for (p, h) in self.held.entries() {
+        if there.contains(p) || self.waiting.contains(p) { continue }
+        self.held.remove(p)
+        out.push(Change { path: p, text: None, told: h.told + 1, wrote: h.wrote })
+    }
+    let same = folders == self.folders.sort()
+    self.folders = folders
+    Ok(if out.is_empty() && same { None } else { Some(Changed(out, folders)) })
+}
+
+// Works until `orders` closes; what comes then is written before it ends.
+pub fn keep(fs: Fs, clock: Clock, first: Keeper, orders: Chan[Order], tell: fn(News) -> ()) -> Result[(), IoError] {
+    let mut k = first
+    let mut open = true
+    let mut next = clock.now_ms() + 1s
+    while open {
+        // several letters at once, half a second after the first of them
+        let wait = if k.is_idle() { next - clock.now_ms() } else { (next - clock.now_ms()).min(500ms) }
+        let end = clock.now_ms() + wait.max(0ms)
+        let mut more = true
+        while more {
+            select {
+                o = orders.recv() => match o {
+                    Some(o) => {
+                        if let Err(e) = k.take(fs, o) {
+                            tell(Trouble("{e}"))
+                            // the window took it for done
+                            k.forget()
+                        }
+                        // what was idle has something to write now
+                        if !k.is_idle() && end - clock.now_ms() > 500ms { more = false }
+                    },
+                    None => {
+                        open = false
+                        more = false
+                    },
+                },
+                clock.after((end - clock.now_ms()).max(0ms)) => { more = false },
+            }
+        }
+        if !open { break }
+        if clock.now_ms() < end { continue }
+        if !k.is_idle() {
+            match k.flush(fs) {
+                Ok(_) => {
+                    k.said = ""
+                    tell(Saved)
+                },
+                Err(e) => {
+                    let why = "Not saved: {e}"
+                    if k.said != why { tell(Trouble(why)) }
+                    k.said = why
+                },
+            }
+        }
+        if clock.now_ms() >= next {
+            next = clock.now_ms() + 1s
+            if let Ok(Some(n)) = k.look(fs) { tell(n) }
+        }
+    }
+    k.flush(fs)
+}
+
+// Has the next look tell everything again, after an order that failed.
+fn forget(mut self: Keeper) {
+    self.folders = ["?"]
+    self.held = self.held.map_values(|h| { h with stamp: -1, text: h.text + "\0" })
+}
+
+fn started(fs: Fs) -> Keeper {
+    fs.write("a.md", "one") ?? panic("no file")
+    keeper(fs, vault.load(fs) ?? panic("no notes"))
+}
+
+test "what is written is not news" (fs: virtual Fs) {
+    let mut k = started(fs)
+    assert_eq(k.take(fs, Write("a.md", "two", 1, 0)), Ok(()))
+    assert_eq(k.flush(fs), Ok(()))
+    assert_eq(fs.read("a.md"), Ok("two"))
+    assert(k.look(fs) == Ok(None))
+    assert_eq(fs.list(""), Ok(["a.md"]))
+}
+
+test "another program's changes" (fs: virtual Fs) {
+    let mut k = started(fs)
+    fs.write("a.md", "other") ?? panic("no")
+    fs.make_dir("d") ?? panic("no")
+    fs.write("d/b.md", "new") ?? panic("no")
+    let Ok(Some(Changed(all, folders))) = k.look(fs) else { panic("no news") }
+    assert_eq(all.map(|c| (c.path, c.text)), [("a.md", Some("other")), ("d/b.md", Some("new"))])
+    assert_eq(folders, ["d"])
+    fs.remove("a.md") ?? panic("no")
+    let Ok(Some(Changed(all, _))) = k.look(fs) else { panic("no news") }
+    assert_eq(all.map(|c| (c.path, c.text)), [("a.md", None)])
+}
+
+test "a note changed on both sides is kept twice" (fs: virtual Fs) {
+    let mut k = started(fs)
+    let _ = k.take(fs, Write("a.md", "mine", 1, 0))
+    fs.write("a.md", "theirs") ?? panic("no")
+    assert_eq(k.flush(fs), Ok(()))
+    assert_eq((fs.read("a.md"), fs.read("a (other version).md")), (Ok("mine"), Ok("theirs")))
+}
+
+test "a text written before the window heard of another" (fs: virtual Fs) {
+    let mut k = started(fs)
+    fs.write("a.md", "theirs") ?? panic("no")
+    let _ = k.look(fs)
+    let _ = k.take(fs, Write("a.md", "mine", 1, 0))
+    assert_eq(k.flush(fs), Ok(()))
+    assert_eq((fs.read("a.md"), fs.read("a (other version).md")), (Ok("mine"), Ok("theirs")))
+    // once it has heard, its text is the next one
+    let _ = k.take(fs, Write("a.md", "both", 2, 1))
+    assert_eq(k.flush(fs), Ok(()))
+    assert_eq(fs.list(""), Ok(["a (other version).md", "a.md"]))
+}
+
+test "moving and discarding" (fs: virtual Fs) {
+    let mut k = started(fs)
+    assert_eq(k.take(fs, MakeDir("d")), Ok(()))
+    assert_eq(k.take(fs, Move("a.md", "d/b.md")), Ok(()))
+    assert_eq(k.take(fs, Move("d", "e")), Ok(()))
+    assert_eq(fs.read("e/b.md"), Ok("one"))
+    assert(k.look(fs) == Ok(None))
+    fs.write("x.md", "") ?? panic("no")
+    assert(k.take(fs, Move("e/b.md", "x.md")).is_err())
+    assert_eq(k.take(fs, Discard("e/b.md")), Ok(()))
+    assert_eq(fs.read(".trash/b.md"), Ok("one"))
+}
+
+test "a full disk says so once, and the text is written later" (fs: virtual Fs, faults: Faults, clock: virtual Clock) {
+    let k = started(fs)
+    let orders: Chan[Order] = channel(4)
+    let news: Chan[News] = channel(100)
+    let _ = group g {
+        g.go(|| {
+            let _ = keep(fs, clock, k, orders, |n| news.send(n))
+        })
+        g.go(|| {
+            faults.disk_space(1)
+            orders.send(Write("a.md", "a longer text", 1, 0))
+            clock.sleep(5s)
+            assert_eq(fs.read("a.md"), Ok("one"))
+            faults.clear()
+            clock.sleep(3s)
+            assert_eq(fs.read("a.md"), Ok("a longer text"))
+            // the last change is written though the window is gone
+            orders.send(Write("a.md", "end", 2, 0))
+            orders.close()
+        })
+    }
+    news.close()
+    let mut troubles = 0
+    while let Some(n) = news.recv() {
+        if let Trouble(_) = n { troubles = troubles + 1 }
+    }
+    assert_eq((troubles, fs.read("a.md")), (1, Ok("end")))
+}

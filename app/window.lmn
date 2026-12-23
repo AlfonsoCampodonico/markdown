@@ -1,0 +1,479 @@
+// The window: the folder tree, the text and its page, the menus, and what
+// each of them does.
+use app/disk
+use app/edit
+use app/state
+use app/vault
+use md/blocks
+use page/fonts
+use page/layout
+use page/marks
+use text
+use ui
+
+pub enum Msg {
+    // a command by its name
+    Do(Str),
+    Pick(Int),
+    Search(Str),
+    Wrote(Str, Int, Int),
+    Hear(ui.Input),
+    // the small window's field, and its buttons
+    Named(Str),
+    Answer(Bool),
+    // from the disk and the tasks
+    News(disk.News),
+    Imported(Str, Str),
+    Told(Str),
+}
+
+// ---------- the sidebar ----------
+
+// A line of the tree, or of what the search found.
+struct Row {
+    path: Str,
+    folder: Bool,
+    depth: Int,
+}
+
+fn rows(a: state.App) -> List[Row] {
+    if a.search.trim() != "" { return a.found.map(|f| Row { path: f.path, folder: false, depth: 0 }) }
+    let mut out: List[Row] = []
+    level(a, "", 0, mut out)
+    out
+}
+
+fn level(a: state.App, dir: Str, depth: Int, mut out: List[Row]) {
+    for f in a.vault.folders {
+        if vault.folder(f) != dir { continue }
+        out.push(Row { path: f, folder: true, depth })
+        if a.shown.get(f) == Some(true) { level(a, f, depth + 1, mut out) }
+    }
+    for n in a.vault.notes {
+        if vault.folder(n.path) == dir { out.push(Row { path: n.path, folder: false, depth }) }
+    }
+}
+
+fn places(a: state.App) -> List[ui.Place] {
+    if a.search.trim() != "" {
+        return a.found.map(|f| ui.Noted(vault.title(f.path), vault.bare(f.words)))
+    }
+    rows(a).map(|r| {
+        let name = text.repeat("\u{2003}", r.depth) + (if r.folder { path_name(r.path) } else { vault.title(r.path) })
+        if r.folder {
+            ui.Counted(ui.Folder, name, if a.shown.get(r.path) == Some(true) { "▾" } else { "▸" })
+        } else { ui.Place(ui.Document, name) }
+    })
+}
+
+fn path_name(p: Str) -> Str {
+    p.slice(if vault.folder(p) == "" { 0 } else { vault.folder(p).len() + 1 }, p.len())
+}
+
+fn index_of(all: List[Row], p: Option[Str]) -> Int {
+    for (i, r) in all.with_index() {
+        if !r.folder && Some(r.path) == p { return i }
+    }
+    -1
+}
+
+// ---------- the page ----------
+
+fn board(a: state.App) -> ui.Board {
+    let mut out: List[ui.Shape] = []
+    if a.open.is_none() {
+        out.push(ui.Words(a.width / 2.0, a.height / 2.0 - 12.0, "No notes yet", 17.0, ui.Around, ui.Faint))
+        out.push(ui.Words(a.width / 2.0, a.height / 2.0 + 14.0, "File > New Note makes the first one.", 13.0, ui.Around, ui.Faint))
+        return ui.board(out)
+    }
+    let x = a.left() - 2.0
+    let mut y = state.top() - a.scroll
+    for page in [a.page, a.tail] {
+        for s in page.slabs {
+            let at = y + s.y
+            if at < a.height && at + s.slab.height > 0.0 { out.push(ui.Placed(x, at, s.slab.picture)) }
+        }
+        y = y + page.height
+    }
+    let full = y + a.scroll + a.size * 4.0
+    if full > a.height + 1.0 {
+        let long = marks.larger(a.height * a.height / full, 24.0)
+        let at = (a.height - long - 4.0) * a.scroll / (full - a.height)
+        out.push(ui.Box(a.width - 6.0, at + 2.0, 4.0, long, ui.Sheer(ui.Grey, 0.5)))
+    }
+    let said = if a.words == 1 { "1 word" } else { "{a.words} words" }
+    let wide = a.fonts.width(said, 11.0, marks.plain()) + 12.0
+    out.push(ui.Box(a.width - wide - 12.0, a.height - 22.0, wide, 18.0, ui.Paper))
+    out.push(ui.Words(a.width - 18.0, a.height - 13.0, said, 11.0, ui.Before, ui.Faint))
+    ui.board(out)
+}
+
+fn target(a: state.App, x: Float, y: Float) -> Option[(layout.Target, Int)] {
+    if a.open.is_none() { return None }
+    let (x, y) = (x - a.left(), y + a.scroll - state.top())
+    match a.page.hit(x, y) {
+        None => a.tail.hit(x, y - a.page.height),
+        found => found,
+    }
+}
+
+// ---------- the menus ----------
+
+fn item(name: Str, keys: Str, id: Str) -> ui.Entry[Msg] { ui.Item(name, keys, Do(id)) }
+
+fn when[M](on: Bool, e: ui.Entry[M]) -> ui.Entry[M] {
+    if on { e } else { ui.Off(e) }
+}
+
+fn menus(a: state.App) -> List[ui.Menu[Msg]] {
+    let open = a.open.is_some()
+    let format = |name: Str, keys: Str, id: Str| when(open && a.mode != state.Reading, item(name, keys, id))
+    [
+        ui.Menu("File", [
+            item("New Note…", "N", "new"),
+            item("New Folder…", "shift+N", "new-folder"),
+            item("Import File…", "O", "import"),
+            ui.Line,
+            when(open, item("Save a Copy…", "shift+S", "export")),
+            when(open, item("Copy Link to Note", "", "copy-link")),
+            ui.Line,
+            when(open, item("Rename or Move Note…", "R", "rename")),
+            when(open, item("Delete Note", "", "delete")),
+            ui.Line,
+            when(a.folder != "", item("Rename or Move Folder…", "", "rename-folder")),
+            when(a.folder != "", item("Delete Folder…", "", "delete-folder")),
+        ]),
+        ui.Menu("Format", [
+            format("Bold", "B", "bold"),
+            format("Italic", "I", "italic"),
+            format("Strikethrough", "shift+X", "strike"),
+            format("Highlight", "shift+H", "mark"),
+            format("Code", "E", "code"),
+            format("Formula", "shift+M", "formula"),
+            ui.Line,
+            format("Link", "K", "link"),
+            format("Link to a Note", "shift+K", "wiki"),
+            ui.Line,
+            format("Heading 1", "alt+1", "h1"),
+            format("Heading 2", "alt+2", "h2"),
+            format("Heading 3", "alt+3", "h3"),
+            ui.Line,
+            format("List", "L", "list"),
+            format("Numbered List", "shift+L", "numbers"),
+            format("To-Do", "T", "todo"),
+            format("Quote", "", "quote"),
+            format("Code Block", "", "code-block"),
+            format("Formula Block", "", "formula-block"),
+            ui.Line,
+            format("Move In", "]", "in"),
+            format("Move Out", "[", "out"),
+        ]),
+        ui.Menu("View", [
+            ui.Tick("Text", "1", a.mode == state.Writing, Do("writing")),
+            ui.Tick("Text and Page", "2", a.mode == state.Both, Do("both")),
+            ui.Tick("Page", "3", a.mode == state.Reading, Do("reading")),
+            ui.Line,
+            item("Larger", "+", "larger"),
+            item("Smaller", "-", "smaller"),
+            item("Usual Size", "0", "usual"),
+            ui.Line,
+            when(!a.back.is_empty(), item("Back", "alt+[", "back")),
+            when(!a.forward.is_empty(), item("Forward", "alt+]", "forward")),
+        ]),
+    ]
+}
+
+fn tools(a: state.App) -> List[ui.Tool[Msg]] {
+    let tool = |on: Bool, icon: ui.Icon, name: Str, id: Str| if on { ui.Action(icon, name, Do(id)) } else { ui.NoAction(icon, name) }
+    let writes = a.open.is_some() && a.mode != state.Reading
+    [
+        tool(!a.back.is_empty(), ui.Back, "Back", "back"),
+        tool(!a.forward.is_empty(), ui.Forward, "Forward", "forward"),
+        ui.Space,
+        tool(true, ui.Plus, "New Note", "new"),
+        tool(true, ui.Folder, "New Folder", "new-folder"),
+        ui.Space,
+        tool(writes, ui.Bold, "Bold", "bold"),
+        tool(writes, ui.Italic, "Italic", "italic"),
+        tool(writes, ui.Bullets, "List", "list"),
+        tool(writes, ui.Done, "To-Do", "todo"),
+        ui.Space,
+        tool(true, ui.Pencil, "Text", "writing"),
+        tool(true, ui.Grid, "Text and Page", "both"),
+        tool(true, ui.Document, "Page", "reading"),
+    ]
+}
+
+// ---------- the view ----------
+
+fn asked(what: state.Ask, name: Str) -> ui.Window[Msg] {
+    let (title, hint, yes) = match what {
+        state.NewNote => ("New Note", "Name, or folder/name", "Create"),
+        state.NewFolder => ("New Folder", "Name, or folder/name", "Create"),
+        state.Rename(_) => ("Rename or Move", "Name, or folder/name", "Rename"),
+        state.DeleteFolder(p) => ("Delete “{p}” and every note in it?", "", "Delete"),
+    }
+    let buttons = ui.Row([ui.Button("Cancel", Answer(false)), ui.DefaultButton(yes, Answer(true))])
+    let content = match what {
+        state.DeleteFolder(_) => [ui.Label("They go to the .trash folder, beside your notes."), buttons],
+        _ => [ui.Field(name, hint, |s| Named(s)), buttons],
+    }
+    ui.Window("ask", title, Answer(false), ui.Column(content))
+}
+
+pub fn view(a: state.App) -> ui.Node[Msg] {
+    let page = ui.Canvas(board(a), "The page", [], |i| Hear(i))
+    let body = match a.open {
+        Some(p) if a.mode != state.Reading => {
+            let editor = ui.Grow(ui.Editor(ui.draft(p, a.text(), a.from, a.to), "The note’s text", |s, from, to| Wrote(s, from, to)))
+            if a.mode == state.Writing { editor } else { ui.Row([editor, page]) }
+        },
+        _ => page,
+    }
+    let main = if a.told == "" { body } else { ui.Column([ui.Row([ui.Label(a.told), ui.Button("OK", Do("ok"))]), body]) }
+    let all = rows(a)
+    let whole = ui.Menus(menus(a), ui.Toolbar(tools(a), ui.Sidebar(places(a), index_of(all, a.open), |i| Pick(i), ui.Searched(a.search, "Search", |s| Search(s), main))))
+    match a.ask {
+        Some((what, name)) => ui.Windows(whole, [asked(what, name)]),
+        None => whole,
+    }
+}
+
+// ---------- what each message does ----------
+
+pub fn step(mut a: state.App, m: Msg) {
+    match m {
+        Do(id) => {
+            a.told = ""
+            command(mut a, id)
+        },
+        Pick(i) => if let Some(r) = rows(a).get(i) {
+            if r.folder {
+                a.shown[r.path] = a.shown.get(r.path) != Some(true)
+                a.folder = r.path
+            } else {
+                a.visit(r.path)
+                // to the line that was found
+                if a.search.trim() != "" && let Some(f) = a.found.get(i) && let Some(s) = a.page.at_line(f.line) { a.scroll_to(state.top() + s.y - a.height * 0.3) }
+            }
+        },
+        Search(s) => a.look_for(s),
+        Wrote(s, from, to) => a.write(edit.typed(a.draft(), edit.Draft { text: s, from, to })),
+        Hear(what) => hear(mut a, what),
+        Named(s) => if let Some((what, _)) = a.ask { a.ask = Some((what, s)) },
+        Answer(yes) => answer(mut a, yes),
+        News(disk.Changed(all, folders)) => a.hear(all, folders),
+        News(disk.Trouble(why)) => { a.told = why },
+        News(disk.Saved) => if a.told.starts_with("Not saved") { a.told = "" },
+        Imported(name, s) => {
+            let _ = a.make(a.vault.free(a.folder, vault.title(name)), s)
+        },
+        Told(s) => { a.told = s },
+    }
+}
+
+fn answer(mut a: state.App, yes: Bool) {
+    let Some((what, name)) = a.ask else { return }
+    a.told = ""
+    let name = name.trim()
+    let note = if vault.is_note(name) || name == "" { name } else { "{name}.md" }
+    let done = !yes || (match what {
+        state.NewNote => a.make(note, ""),
+        state.NewFolder => a.make_folder(name),
+        state.Rename(p) => a.move(p, if vault.is_note(p) { note } else { name }),
+        state.DeleteFolder(p) => {
+            a.discard(p)
+            true
+        },
+    })
+    if done { a.ask = None }
+}
+
+fn view_as(mut a: state.App, m: state.Mode) {
+    a.mode = m
+    a.set()
+    a.set_tail()
+    a.follow()
+}
+
+fn resize(mut a: state.App, size: Float) {
+    a.size = marks.smaller(marks.larger(size, 10.0), 30.0)
+    a.set()
+    a.set_tail()
+}
+
+fn command(mut a: state.App, id: Str) {
+    let d = a.draft()
+    let near = if a.folder == "" { "" } else { "{a.folder}/" }
+    match id {
+        "ok" => {},
+        "new" => { a.ask = Some((state.NewNote, near)) },
+        "new-folder" => { a.ask = Some((state.NewFolder, near)) },
+        "import" => a.tasks.push(state.Import),
+        "export" => if let Some(p) = a.open { a.tasks.push(state.Export("{vault.title(p)}.md", a.text())) },
+        "copy-link" => if let Some(p) = a.open {
+            let by = vault.names(a.vault.notes.map(|n| n.path))
+            a.tasks.push(state.Copy("[[{vault.shortest(by, "", p)}]]"))
+        },
+        "rename" => if let Some(p) = a.open { a.ask = Some((state.Rename(p), vault.within(vault.folder(p), vault.title(p)))) },
+        "rename-folder" => if a.folder != "" { a.ask = Some((state.Rename(a.folder), a.folder)) },
+        "delete" => if let Some(p) = a.open { a.discard(p) },
+        "delete-folder" => if a.folder != "" { a.ask = Some((state.DeleteFolder(a.folder), "")) },
+        "writing" => view_as(mut a, state.Writing),
+        "both" => view_as(mut a, state.Both),
+        "reading" => view_as(mut a, state.Reading),
+        "larger" => resize(mut a, a.size + 1.0),
+        "smaller" => resize(mut a, a.size - 1.0),
+        "usual" => resize(mut a, 15.0),
+        "back" => a.turn(true),
+        "forward" => a.turn(false),
+        _ => if let Some(next) = formatted(d, id) { a.write(next) },
+    }
+}
+
+fn formatted(d: edit.Draft, id: Str) -> Option[edit.Draft] {
+    Some(match id {
+        "bold" => edit.around(d, "**", "**"),
+        "italic" => edit.around(d, "*", "*"),
+        "strike" => edit.around(d, "~~", "~~"),
+        "mark" => edit.around(d, "==", "=="),
+        "code" => edit.around(d, "`", "`"),
+        "formula" => edit.around(d, "$", "$"),
+        "link" => edit.link(d),
+        "wiki" => edit.around(d, "[[", "]]"),
+        "h1" => edit.starts(d, "# "),
+        "h2" => edit.starts(d, "## "),
+        "h3" => edit.starts(d, "### "),
+        "list" => edit.starts(d, "- "),
+        "numbers" => edit.starts(d, "1. "),
+        "todo" => edit.starts(d, "- [ ] "),
+        "quote" => edit.starts(d, "> "),
+        "code-block" => edit.fence(d, "```"),
+        "formula-block" => edit.fence(d, "$$"),
+        "in" => edit.shift(d, true),
+        "out" => edit.shift(d, false),
+        _ => { return None },
+    })
+}
+
+fn hear(mut a: state.App, what: ui.Input) {
+    match what {
+        ui.Sized(w, h) => {
+            let wider = w != a.width
+            (a.width, a.height) = (w, h)
+            if wider {
+                a.set()
+                a.set_tail()
+            }
+            a.scroll_to(a.scroll)
+        },
+        ui.Wheel(_, dy) => a.scroll_to(a.scroll + dy),
+        ui.Down(x, y, _, _) => match target(a, x, y) {
+            Some((layout.Toggle(line), first)) => a.toggle(first + line),
+            Some((layout.Note(name, heading), _)) => a.follow_link(name, heading),
+            Some((layout.Tag(t), _)) => a.look_for("#{t}"),
+            Some((layout.Web(url), _)) => {
+                // the sandbox lets no other program be opened from here
+                a.tasks.push(state.Copy(url))
+                a.told = "Copied {url}"
+            },
+            None => {},
+        },
+        ui.Pressed(key, _) => {
+            let page = a.height * 0.9
+            match key {
+                "Down" => a.scroll_to(a.scroll + 40.0),
+                "Up" => a.scroll_to(a.scroll - 40.0),
+                "PageDown" | " " => a.scroll_to(a.scroll + page),
+                "PageUp" => a.scroll_to(a.scroll - page),
+                "Home" => a.scroll_to(0.0),
+                "End" => a.scroll_to(1_000_000_000.0),
+                _ => {},
+            }
+        },
+        _ => {},
+    }
+}
+
+fn opened() -> ui.Trial[state.App, Msg] {
+    let n = |p: Str, t: Str| vault.Note { path: p, text: t }
+    let v = vault.Vault { notes: [n("a.md", "to [[b]] #home\n\n- [ ] do"), n("work/b.md", "# B\ntea")], folders: ["work"] }
+    let mut t = ui.start(state.launch(v, fonts.load()), view, step)
+    assert(t.hear("The page", ui.Sized(500.0, 400.0)))
+    t
+}
+
+// Presses the first thing on the page that leads there.
+fn press(mut t: ui.Trial[state.App, Msg], to: layout.Target) {
+    let a = t.state
+    for s in a.page.slabs {
+        for h in s.slab.hits {
+            if h.to == to {
+                assert(t.hear("The page", ui.Down(a.left() + h.x + 1.0, state.top() + s.y + h.y + 1.0 - a.scroll, 1, ui.held(false, false, false))))
+                return
+            }
+        }
+    }
+    panic("not on the page")
+}
+
+test "writing a note, and its page" {
+    let mut t = opened()
+    assert(t.write("The note’s text", "- one\n", 6, 6))
+    // only what was typed goes on with the list
+    assert_eq(t.state.text(), "- one\n")
+    assert(t.write("The note’s text", "- one", 5, 5))
+    assert(t.write("The note’s text", "- one\n", 6, 6))
+    assert_eq(t.state.text(), "- one\n- ")
+    assert(t.menu("Bold"))
+    assert_eq((t.state.text(), t.state.to), ("- one\n- ****", 10))
+    assert_eq(t.state.page.slabs.len(), 1)
+    assert(t.menu("Page"))
+    assert(!t.write("The note’s text", "", 0, 0))
+    assert(!t.menu("Bold"))
+}
+
+test "pressing links, tags and boxes" {
+    let mut t = opened()
+    press(mut t, layout.Toggle(0))
+    assert(t.state.text().ends_with("- [x] do"))
+    press(mut t, layout.Tag("home"))
+    assert_eq(t.state.search, "#home")
+    assert(t.enter("Search", ""))
+    press(mut t, layout.Note("b", ""))
+    assert_eq(t.state.open, Some("work/b.md"))
+    assert(t.click("Back"))
+    assert_eq(t.state.open, Some("a.md"))
+}
+
+test "the tree and the search" {
+    let mut t = opened()
+    assert_eq(places(t.state).len(), 2)
+    assert(t.choose("work"))
+    assert_eq(places(t.state).len(), 3)
+    assert(t.choose("\u{2003}b"))
+    assert_eq(t.state.open, Some("work/b.md"))
+    assert(t.enter("Search", "do"))
+    assert(t.choose("a"))
+    assert_eq(t.state.open, Some("a.md"))
+}
+
+test "new names" {
+    let mut t = opened()
+    assert(t.menu("New Note…"))
+    assert(t.enter("Name, or folder/name", "work/new"))
+    assert(t.click("Create"))
+    assert_eq((t.state.open, t.state.ask.is_none()), (Some("work/new.md"), true))
+    assert(t.menu("Rename or Move Note…"))
+    assert(t.enter("Name, or folder/name", "a"))
+    assert(t.click("Rename"))
+    // that name is taken, so it asks again
+    assert(t.state.ask.is_some())
+    assert(t.enter("Name, or folder/name", "c"))
+    assert(t.click("Rename"))
+    assert_eq(t.state.open, Some("c.md"))
+    assert(t.choose("work"))
+    assert(t.menu("Delete Folder…"))
+    assert(t.click("Delete"))
+    assert_eq(t.state.vault.notes.map(|n| n.path), ["a.md", "c.md"])
+}
