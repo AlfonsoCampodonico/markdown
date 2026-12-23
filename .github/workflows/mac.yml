@@ -13,8 +13,10 @@ permissions:
   contents: read
 jobs:
   mac:
-    runs-on: macos-15
-    timeout-minutes: 45
+    # a pull request takes the runners that are free sooner; the app that is
+    # released is built on Apple silicon
+    runs-on: ${{ github.event_name == 'pull_request' && 'macos-15-intel' || 'macos-15' }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - uses: actions/checkout@v7
