@@ -1,23 +1,58 @@
-// The app's icon, as an iconset: swift mac/icon.swift OUT.iconset
+// The app's icon, a heading mark and the text cursor, as an iconset: swift mac/icon.swift OUT.iconset
 import AppKit
 
 let out = CommandLine.arguments[1]
 try! FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
+
+func gray(_ v: CGFloat) -> NSColor { NSColor(red: v, green: v, blue: v, alpha: 1) }
+
+// the Mac's icon tile: 824 of 1024 points, its corners eased into the sides
+func tilePath() -> NSBezierPath {
+  let (lo, hi, r) = (100.0, 924.0, 185.0)
+  // each corner by how far a point is from it along the side coming in and the side going out
+  let corners: [(CGFloat, CGFloat) -> NSPoint] = [
+    { NSPoint(x: hi - $0 * r, y: hi - $1 * r) },
+    { NSPoint(x: hi - $1 * r, y: lo + $0 * r) },
+    { NSPoint(x: lo + $0 * r, y: lo + $1 * r) },
+    { NSPoint(x: lo + $1 * r, y: hi - $0 * r) },
+  ]
+  let p = NSBezierPath()
+  p.move(to: NSPoint(x: 512, y: hi))
+  for at in corners {
+    p.line(to: at(1.5287, 0))
+    p.curve(to: at(0.6699, 0.0655), controlPoint1: at(1.0885, 0), controlPoint2: at(0.8684, 0))
+    p.line(to: at(0.6315, 0.0749))
+    p.curve(to: at(0.0749, 0.6315), controlPoint1: at(0.3728, 0.1691), controlPoint2: at(0.1691, 0.3728))
+    p.curve(to: at(0, 1.5287), controlPoint1: at(0, 0.8684), controlPoint2: at(0, 1.0885))
+  }
+  p.close()
+  return p
+}
 
 func draw(_ px: Int) -> Data {
   let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: px, pixelsHigh: px, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
   NSGraphicsContext.saveGraphicsState()
   NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
   let s = CGFloat(px) / 1024
-  let tile = NSBezierPath(roundedRect: NSRect(x: 100 * s, y: 100 * s, width: 824 * s, height: 824 * s), xRadius: 185 * s, yRadius: 185 * s)
-  NSGradient(starting: NSColor(red: 0.22, green: 0.24, blue: 0.30, alpha: 1), ending: NSColor(red: 0.10, green: 0.11, blue: 0.15, alpha: 1))!.draw(in: tile, angle: -90)
-  let font = NSFont.systemFont(ofSize: 430 * s, weight: .bold)
-  let hash = NSAttributedString(string: "#", attributes: [.font: font, .foregroundColor: NSColor(red: 0.45, green: 0.68, blue: 1, alpha: 1)])
-  let m = NSAttributedString(string: "M", attributes: [.font: font, .foregroundColor: NSColor.white])
-  let (a, b) = (hash.size(), m.size())
-  let x = (1024 * s - a.width - b.width) / 2, y = 512 * s - font.capHeight / 2 + font.descender
-  hash.draw(at: NSPoint(x: x, y: y))
-  m.draw(at: NSPoint(x: x + a.width, y: y))
+  let t = NSAffineTransform()
+  t.scale(by: s)
+  t.concat()
+  let tile = tilePath()
+  tile.addClip()
+  NSGradient(starting: gray(1), ending: gray(0.925))!.draw(in: tile, angle: -90)
+  // the heading mark
+  gray(0.04).setFill()
+  for side in [-62.0, 62.0] {
+    NSRect(x: 426 + side - 44, y: 286, width: 88, height: 452).fill()
+    NSRect(x: 200, y: 512 + side - 44, width: 452, height: 88).fill()
+  }
+  // the text cursor after it
+  NSColor(red: 0, green: 0.624, blue: 1, alpha: 1).setFill()
+  NSRect(x: 724, y: 286, width: 60, height: 452).fill()
+  // a hairline, so the white tile holds its shape on a white window
+  NSColor(white: 0, alpha: 0.1).setStroke()
+  tile.lineWidth = 8
+  tile.stroke()
   NSGraphicsContext.restoreGraphicsState()
   return rep.representation(using: .png, properties: [:])!
 }
