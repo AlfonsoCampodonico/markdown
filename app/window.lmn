@@ -143,14 +143,15 @@ fn places(a: state.App) -> List[ui.Place] {
         Today => ui.Counted(ui.Clock, "Today", "⇧⌘D"),
         Add => ui.Place(ui.Plus, "Add a folder"),
         Over => ui.Section(r.path),
-        Home => ui.WithMenu(ui.Fold(!a.folded.contains(r.path), ui.Section(r.path))),
+        Home => ui.Adding(ui.Fold(!a.folded.contains(r.path), ui.Section(r.path))),
         First => ui.Under(r.depth, ui.Place(ui.Plus, "Add a note")),
-        Folder => ui.WithMenu(ui.Under(r.depth, ui.Fold(a.shown.get(r.path) == Some(true), ui.Place(ui.Folder, desk.name(r.path))))),
+        Folder => ui.Adding(ui.Under(r.depth, ui.Fold(a.shown.get(r.path) == Some(true), ui.Place(ui.Folder, desk.name(r.path))))),
         Note | Favorite => ui.WithMenu(ui.Under(r.depth, badge.place(vault.title(r.path), a.vault.text_of(r.path) ?? ""))),
     })
 }
 
-// What is done to a line of the sidebar.
+// What is done to a line of the sidebar. A folder's + does the first of them,
+// and all of them are in the window's menus too, for a note or a folder that is open.
 fn own_menu(a: state.App, i: Int) -> List[ui.Entry[Msg]] {
     let Some(r) = rows(a).get(i) else { return [] }
     let on = |name: Str, id: Str| ui.Item(name, "", On(r.path, id))
@@ -164,9 +165,7 @@ fn own_menu(a: state.App, i: Int) -> List[ui.Entry[Msg]] {
                 on("Board of Its Notes", "board"),
                 ui.Line,
                 ui.Tick("Share with Assistants", "", h.shared, Share(h.path)),
-                ui.Line,
-                when(a.homes.len() > 1, ui.Item("Close “{h.name}”", "", Close(h.path))),
-            ]
+            ] + if a.homes.len() > 1 { [ui.Line, ui.Item("Close “{h.name}”", "", Close(h.path))] } else { [] }
         },
         Folder => [on("New Note", "new"), on("New Folder", "new-folder"), on("Table of Its Notes", "table"), on("Board of Its Notes", "board"), ui.Line, on("Rename", "rename"), on("Delete", "delete")],
         Note | Favorite => [
@@ -351,13 +350,32 @@ fn menus(a: state.App) -> List[ui.Menu[Msg]] {
     ]
 }
 
+// The bar over the page: where the note is, with a menu for what is done to it,
+// the ways to see it, what stands beside it, and what is done with it. Each of
+// them is in the window's menus too.
 fn tools(a: state.App) -> List[ui.Tool[Msg]] {
     let tool = |on: Bool, icon: ui.Icon, name: Str, id: Str| if on { ui.Action(icon, name, Do(id)) } else { ui.NoAction(icon, name) }
-    [
+    let way = |icon: ui.Icon, name: Str, mode: state.Mode, id: Str| ui.Mode(icon, name, a.mode == mode, Do(id))
+    let graph = ui.Toggle(ui.Web, "Graph", a.web.is_some(), Do("graph"))
+    let ends = [
         tool(!a.back.is_empty(), ui.Back, "Back", "back"),
         tool(!a.forward.is_empty(), ui.Forward, "Forward", "forward"),
-        ui.Trail(trail(a)),
-    ] + (if a.open.is_some() { [ui.More(ui.Dots, "More", more(a))] } else { [] })
+    ]
+    let Some(p) = a.open else { return ends + [ui.Trail(trail(a)), graph] }
+    ends + [
+        ui.TrailMenu(trail(a), "What is done to this note", own(a)),
+        way(ui.Sheet, "Page", state.Paged, "paged"),
+        way(ui.Code, "Markdown", state.Writing, "writing"),
+        way(ui.Columns, "Markdown and Page", state.Both, "both"),
+        way(ui.Book, "Reading", state.Reading, "reading"),
+        ui.Space,
+        ui.Toggle(ui.Star, "Favorite", a.favorites.contains(p), Do("favorite")),
+        ui.Toggle(ui.Bullets, "Outline", a.outline, Do("outline")),
+        graph,
+        ui.Space,
+        ui.Action(ui.Export, "Save a Copy", Do("export")),
+        ui.Action(ui.Trash, "Delete Note", Do("delete")),
+    ]
 }
 
 // The folders that lead to the note, and the note.
@@ -387,18 +405,18 @@ fn dress(a: state.App) -> List[ui.Entry[Msg]] {
     ]
 }
 
-// The menu at the window's end, with what the note in it is asked for most.
-fn more(a: state.App) -> List[ui.Entry[Msg]] {
-    ways(a) + [ui.Line, ui.Tick("Outline", "alt+O", a.outline, Do("outline")), ui.Tick("Graph", "shift+G", a.web.is_some(), Do("graph")), ui.Line] + dress(a) + [
+// The menu of the note's title.
+fn own(a: state.App) -> List[ui.Entry[Msg]] {
+    [
+        item("Rename", "R", "rename"),
+        item("Move", "", "move"),
         ui.Line,
-        item("Rename Note", "R", "rename"),
-        item("Move Note", "", "move"),
-        item("Copy Link to Note", "", "copy-link"),
+    ] + dress(a) + [
+        ui.Line,
+        item("Copy Link", "", "copy-link"),
         item("Save a Copy…", "shift+S", "export"),
         ui.Line,
-        item("Delete Note", "", "delete"),
-        ui.Line,
-        ui.Off(item(said(a), "", "ok")),
+        item("Delete", "", "delete"),
     ]
 }
 
@@ -991,6 +1009,38 @@ test "a folder comes in, and goes" (fs: virtual Fs) {
     assert(!t.choose("Add a note"))
     assert(t.menu_at("new", "Close “new”"))
     assert_eq((t.state.open, t.state.others), (Some("notes/a.md"), ["/me/new"]))
+}
+
+test "the bar over the page" {
+    let mut t = opened_as("notes")
+    // the ways to see the note, one of them on
+    assert(t.click("Reading"))
+    assert_eq(t.state.mode, state.Reading)
+    assert(t.click("Markdown"))
+    assert_eq(t.state.mode, state.Writing)
+    assert(t.click("Page"))
+    // what is on or off by itself
+    assert(t.click("Favorite"))
+    assert_eq(t.state.favorites, ["notes/a.md"])
+    assert(t.click("Favorite"))
+    assert_eq(t.state.favorites, [])
+    assert(t.click("Outline"))
+    assert(t.state.outline)
+    assert(t.click("Graph"))
+    assert(t.state.web.is_some())
+    assert(t.click("Graph"))
+    assert(t.state.web.is_none())
+    // the title's menu
+    assert(t.menu("Rename"))
+    assert(t.name(Some("z")))
+    assert_eq(t.state.open, Some("notes/z.md"))
+    assert(t.click("Delete Note"))
+    assert(t.click("Undo"))
+    // a folder's + makes a note in it, and a note has none
+    assert(t.add("work"))
+    assert_eq(t.state.open, Some("notes/work/Untitled.md"))
+    assert(t.name(None))
+    assert(!t.add("Untitled"))
 }
 
 test "the menus of the sidebar's lines" {
