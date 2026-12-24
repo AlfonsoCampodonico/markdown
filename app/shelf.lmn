@@ -128,7 +128,9 @@ pub fn plan(v: vault.Vault, p: Str) -> Option[Plan] {
     let s = v.text_of(p)?
     if !is_one(s) { return None }
     let named = badge.property(s, "folder")
-    let dir = if named == "" { vault.folder(p) } else { vault.within(v.root(p), if named == "." || named == "/" { "" } else { named }) }
+    let dir = if named == "" { vault.folder(p) } else {
+        vault.within(v.root(p), if named == "." || named == "/" { "" } else { named })
+    }
     let all = |key: Str| badge.each(badge.fields(s).find(|f| f.0.to_lower() == key)?.1 ?? "")
     let sort = badge.property(s, "sort")
     let back = sort.to_lower().ends_with(" desc")
@@ -136,7 +138,9 @@ pub fn plan(v: vault.Vault, p: Str) -> Option[Plan] {
     let shown = badge.has(s, "show")
     let there = known(v, p, out)
     if out.by == "" { out.by = there.find(|k| k.to_lower() == "status") ?? "status" }
-    if !shown { out.show = there.filter(|k| !out.board || k.to_lower() != out.by.to_lower()).take(if out.board { 3 } else { 5 }) }
+    if !shown {
+        out.show = there.filter(|k| !out.board || k.to_lower() != out.by.to_lower()).take(if out.board { 3 } else { 5 })
+    }
     Some(out)
 }
 
@@ -166,7 +170,9 @@ fn value(i: Item, key: Str) -> Str { values(i, key).join(", ") }
 // Its notes, in their order.
 pub fn items(v: vault.Vault, p: Str, plan: Plan) -> List[Item] {
     let mut all = notes(v, p, plan).map(|n| Item { path: n.path, has: map(badge.fields(n.text).map(|f| (f.0.to_lower(), badge.each(f.1)))) })
-    if let Some((key, what, not)) = plan.filter { all = all.filter(|i| (values(i, key) + (if values(i, key).is_empty() { [""] } else { [] })).any(|s| s.to_lower() == what.to_lower()) != not) }
+    if let Some((key, what, not)) = plan.filter {
+        all = all.filter(|i| (values(i, key) + (if values(i, key).is_empty() { [""] } else { [] })).any(|s| s.to_lower() == what.to_lower()) != not)
+    }
     let name = |i: Item| vault.title(i.path).to_lower()
     all = all.sort_by(name)
     if plan.sort != "" && plan.sort.to_lower() != "name" { all = all.sort_by(|i| rank(value(i, plan.sort))) }

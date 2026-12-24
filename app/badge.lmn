@@ -29,7 +29,9 @@ fn front(s: Str) -> Option[(List[Str], Int)] {
             None => s.len(),
         }
         let l = s.slice(at, end)
-        if l == "---" || l == "..." { return Some((out, if end < s.len() { end + 1 } else { end })) }
+        if l == "---" || l == "..." {
+            return Some((out, if end < s.len() { end + 1 } else { end }))
+        }
         out.push(l)
         at = end + 1
     }
@@ -122,7 +124,9 @@ pub fn with_property(s: Str, key: Str, value: Str) -> Str {
 pub fn with_field(s: Str, key: Str, value: Str) -> Str {
     let own = if value == "" { [] } else { ["{key}: {value}"] }
     let (lines, at) = front(s) ?? ([], -1)
-    if at < 0 { return if value == "" { s } else { "---\n{own[0]}\n---\n\n{s}" } }
+    if at < 0 {
+        return if value == "" { s } else { "---\n{own[0]}\n---\n\n{s}" }
+    }
     let mut out: List[Str] = []
     let mut put = false
     for l in lines {

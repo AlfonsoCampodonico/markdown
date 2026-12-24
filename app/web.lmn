@@ -217,13 +217,17 @@ pub fn draw(self: Web, v: vault.Vault, open: Str, f: fonts.Fonts, width: Float, 
     for (a, b) in self.lines {
         let own = a == here || b == here
         if own { (beside[a], beside[b]) = (true, true) }
-        if seen(places[a]) || seen(places[b]) { out.push(ui.Stroke([places[a], places[b]], if own { 1.4 } else { 1.0 }, if own { ui.Sheer(ui.Accent, 0.6) } else { ui.Sheer(ui.Grey, 0.35) })) }
+        if seen(places[a]) || seen(places[b]) {
+            out.push(ui.Stroke([places[a], places[b]], if own { 1.4 } else { 1.0 }, if own { ui.Sheer(ui.Accent, 0.6) } else { ui.Sheer(ui.Grey, 0.35) }))
+        }
     }
     for (i, d) in self.dots.with_index() {
         let (x, y) = places[i]
         if !seen((x, y)) { continue }
         let color = badge.field(v.text_of(d.path) ?? "", "color")
-        let ink = if i == here { ui.Accent } else { badge.colors().find(|c| c.0 == color)?.1 ?? (if beside[i] { ui.Plain } else { ui.Faint }) }
+        let ink = if i == here { ui.Accent } else {
+            badge.colors().find(|c| c.0 == color)?.1 ?? (if beside[i] { ui.Plain } else { ui.Faint })
+        }
         let r = self.round(d)
         // no line is seen through it
         out.push(ui.Disc(x, y, r + 1.5, ui.Paper))
@@ -258,7 +262,9 @@ test "notes and their links" {
     assert_eq(web(v, "a.md", true).dots.map(|d| d.path), ["a.md", "b.md", "c.md", "d.md"])
     // none on another, and linked ones nearer than others
     let far = |i: Int, j: Int| ((w.dots[i].x - w.dots[j].x) * (w.dots[i].x - w.dots[j].x) + (w.dots[i].y - w.dots[j].y) * (w.dots[i].y - w.dots[j].y)).sqrt()
-    for i in 0..<6 { for j in 0..<i { assert(far(i, j) > 30.0) } }
+    for i in 0..<6 {
+        for j in 0..<i { assert(far(i, j) > 30.0) }
+    }
     assert(far(0, 1) < far(1, 4))
     let mut w = w
     w.fit(800.0, 600.0)

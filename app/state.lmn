@@ -854,7 +854,9 @@ pub fn stir(mut self: App, plan: shelf.Plan, does: Option[shelf.Does], x: Float,
             self.plan_as("view", kind)
             (self.reach.x, self.reach.y) = (0.0, 0.0)
         },
-        Some(shelf.List(id)) => { self.reach.list = if self.reach.list == id { "" } else { id } },
+        Some(shelf.List(id)) => {
+            self.reach.list = if self.reach.list == id { "" } else { id }
+        },
         Some(shelf.New(column)) => self.one_more(plan, column),
         Some(shelf.Pick(s)) => match self.reach.list {
             "" => self.pick(s),
@@ -897,7 +899,7 @@ fn pick(mut self: App, s: Str) {
     self.reach.cell = None
     if !had.starts_with("\n") && !had.starts_with("[") || had.starts_with("[[") { return self.put_property(c.path, c.key, s) }
     let all = badge.each(had)
-    self.put_property(c.path, c.key, (if all.contains(s) { all.filter(|x| x != s) } else { all + [s] }).join(", "))
+    self.put_property(c.path, c.key, if all.contains(s) { all.filter(|x| x != s) } else { all + [s] }.join(", "))
 }
 
 // Makes a note in the folder, in this column, and asks for its name where it
@@ -1042,7 +1044,9 @@ fn fresh(p: Str) -> Tab { Tab { note: p, from: -1, to: -1, scroll: 0.0, back: []
 fn this_tab(self: App) -> Tab { Tab { note: self.open ?? "", from: self.from, to: self.to, scroll: self.scroll, back: self.back, forward: self.forward } }
 
 // The notes in the tabs, as they are now.
-pub fn tabbed(self: App) -> List[Str] { self.tabs.with_index().map(|t| if t.0 == self.tab { self.open ?? "" } else { t.1.note }) }
+pub fn tabbed(self: App) -> List[Str] {
+    self.tabs.with_index().map(|t| if t.0 == self.tab { self.open ?? "" } else { t.1.note })
+}
 
 fn take_tab(mut self: App, i: Int) {
     let Some(t) = self.tabs.get(i) else { return }

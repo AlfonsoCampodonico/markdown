@@ -77,10 +77,12 @@ pub fn typed(had: edit.Draft, d: edit.Draft) -> Option[edit.Draft] {
     let more = d.text.len() - s.len()
     if more == -1 && d.to == i - 1 && d.text.slice(0, d.to) == s.slice(0, d.to) {
         // the text does not run into them
-        if i == end { return Some(match all.last() {
-            Some(p) if s.slice(end - 1, end) == "\n" => at(had, p.z),
-            _ => had,
-        }) }
+        if i == end {
+            return Some(match all.last() {
+                Some(p) if s.slice(end - 1, end) == "\n" => at(had, p.z),
+                _ => had,
+            })
+        }
         let p = all.find(|p| p.from == i && p.name > p.a)?
         if p.z > i { return Some({ had with from: p.a, to: p.name }) }
         return Some(without(had, p, all))
@@ -95,10 +97,12 @@ pub fn typed(had: edit.Draft, d: edit.Draft) -> Option[edit.Draft] {
             None => below(had),
         })
     }
-    if key == "\t" { return Some(match all.find(|q| q.a > p.z) {
-        Some(q) => at(had, q.z),
-        None => had,
-    }) }
+    if key == "\t" {
+        return Some(match all.find(|q| q.a > p.z) {
+            Some(q) => at(had, q.z),
+            None => had,
+        })
+    }
     // `a:b` is no property
     if i == p.from && p.from == p.name + 1 { return Some(edit.Draft { text: s.slice(0, i) + " " + key + s.slice(i, s.len()), from: i + 1 + key.len(), to: i + 1 + key.len() }) }
     None

@@ -1056,7 +1056,11 @@ test "the graph" {
     assert_eq(w.dots.map(|d| d.path), ["a.md", "work/b.md"])
     let near = |x: Float, y: Float| w.at(x, y, 800.0, 600.0) == Some(web.Visit("work/b.md"))
     let mut at = (0.0, 0.0)
-    for x in 0..<160 { for y in 12..<120 { if near(x.to_float() * 5.0, y.to_float() * 5.0) { at = (x.to_float() * 5.0, y.to_float() * 5.0) } } }
+    for x in 0..<160 {
+        for y in 12..<120 {
+            if near(x.to_float() * 5.0, y.to_float() * 5.0) { at = (x.to_float() * 5.0, y.to_float() * 5.0) }
+        }
+    }
     let held = ui.held(false, false, false)
     // drawn along it moves, and a press goes to the note
     assert(t.hear("The graph", ui.Down(at.0, at.1, 1, held)))

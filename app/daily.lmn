@@ -26,7 +26,9 @@ pub fn days(v: vault.Vault, root: Str) -> Str { folder(v, root, day_folders()) }
 
 pub fn made_in(v: vault.Vault, root: Str) -> Str { folder(v, root, template_folders()) }
 
-fn roots(v: vault.Vault) -> List[Str] { if v.roots.is_empty() { [""] } else { v.roots } }
+fn roots(v: vault.Vault) -> List[Str] {
+    if v.roots.is_empty() { [""] } else { v.roots }
+}
 
 // Every template there is, by its path.
 pub fn templates(v: vault.Vault) -> List[Str] {
@@ -58,9 +60,23 @@ pub fn beside(v: vault.Vault, dir: Str, at: Int[ms], later: Bool) -> Option[Str]
 fn dated(now: Int[ms], layout: Str) -> Str {
     let p = time.parts(now)
     let signs: List[(Str, Str)] = [
-        ("YYYY", "%Y"), ("YY", "%y"), ("MMMM", "%B"), ("MMM", "%b"), ("MM", "%m"), ("M", "{p.month}"), ("DD", "%d"), ("D", "{p.day}"),
-        ("dddd", "%A"), ("ddd", "%a"), ("HH", "%H"), ("H", "{p.hour}"), ("hh", "%I"), ("h", "{if p.hour % 12 == 0 { 12 } else { p.hour % 12 }}"),
-        ("mm", "%M"), ("ss", "%S"), ("A", "%p"),
+        ("YYYY", "%Y"),
+        ("YY", "%y"),
+        ("MMMM", "%B"),
+        ("MMM", "%b"),
+        ("MM", "%m"),
+        ("M", "{p.month}"),
+        ("DD", "%d"),
+        ("D", "{p.day}"),
+        ("dddd", "%A"),
+        ("ddd", "%a"),
+        ("HH", "%H"),
+        ("H", "{p.hour}"),
+        ("hh", "%I"),
+        ("h", "{if p.hour % 12 == 0 { 12 } else { p.hour % 12 }}"),
+        ("mm", "%M"),
+        ("ss", "%S"),
+        ("A", "%p"),
     ]
     let mut out = ""
     let mut i = 0

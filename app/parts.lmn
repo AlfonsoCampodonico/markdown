@@ -24,7 +24,9 @@ pub struct Part {
 // Where each line starts, and one after the last.
 pub fn starts(s: Str) -> List[Int] {
     let mut out = [0]
-    for (i, c) in s.bytes().with_index() { if c == 10 { out.push(i + 1) } }
+    for (i, c) in s.bytes().with_index() {
+        if c == 10 { out.push(i + 1) }
+    }
     out.push(s.len() + 1)
     out
 }
@@ -252,7 +254,9 @@ fn put(d: edit.Draft, a: Int, z: Int, to: Int, indent: Int) -> edit.Draft {
     let over = item && !down.is_empty() && is_item(down[0])
     let list = if under && over { g + h } else { 0 }
     if !up.is_empty() {
-        let n = if under { list } else { between(if down.is_empty() { 0 } else { g + h }, above) }
+        let n = if under { list } else {
+            between(if down.is_empty() { 0 } else { g + h }, above)
+        }
         for _ in 0..<n { out.push("") }
     }
     let first = out.len()
@@ -260,7 +264,9 @@ fn put(d: edit.Draft, a: Int, z: Int, to: Int, indent: Int) -> edit.Draft {
     if down.is_empty() {
         for _ in 0..<(g + h) { out.push("") }
     } else {
-        let n = if over { list } else { between(if up.is_empty() { 0 } else { g + h }, own[own.len() - 1]) }
+        let n = if over { list } else {
+            between(if up.is_empty() { 0 } else { g + h }, own[own.len() - 1])
+        }
         for _ in 0..<n { out.push("") }
     }
     out = counted(out + down, first)
@@ -339,7 +345,9 @@ fn chosen(d: edit.Draft, all: List[Part]) -> Option[(Part, Part)] {
     let (x, y) = (at_line(d.from), at_line(d.to))
     let a = at(all, x) ?? all.find(|p| p.line >= x)?
     let b = at(all, y) ?? all.filter(|p| p.line <= y).last()?
-    if a.under == b.under && a.block == b.block { return Some(if a.line <= b.line { (a, b) } else { (b, a) }) }
+    if a.under == b.under && a.block == b.block {
+        return Some(if a.line <= b.line { (a, b) } else { (b, a) })
+    }
     let top = |p: Part| {
         let mut p = p
         while p.under >= 0 && let Some(q) = all.find(|q| q.line == p.under) { p = q }
