@@ -1,0 +1,626 @@
+// Notes as a table or a board: a note whose front matter says so shows those of
+// a folder, a line or a card for each, by their properties.
+//
+//     ---
+//     view: board
+//     folder: Projects
+//     group: status
+//     columns: [To do, Doing, Done]
+//     show: [due, tags]
+//     sort: due
+//     filter: status != Done
+//     ---
+//
+// All but `view` can be left out: the folder is then the note's own. What is
+// drawn and what a press on it does are made together, by `sight`.
+use app/badge
+use app/daily
+use app/props
+use app/vault
+use page/fonts
+use page/layout
+use page/marks
+use ui
+
+pub struct Plan {
+    pub board: Bool,
+    // where its notes are
+    pub dir: Str,
+    pub by: Str,
+    pub columns: List[Str],
+    pub show: List[Str],
+    // the property they are in the order of, "" for their names, and whether
+    // from the last
+    pub sort: Str,
+    pub back: Bool,
+    // a property, what it is, and whether those that are so are the ones left out
+    pub filter: Option[(Str, Str, Bool)],
+}
+
+// One of its notes.
+pub struct Item {
+    pub path: Str,
+    // every property, by its name in small letters
+    pub has: Map[Str, List[Str]],
+}
+
+// A cell that is being written: of which note, which property, "" for the name.
+pub struct Cell {
+    pub path: Str,
+    pub key: Str,
+    pub text: Str,
+    pub from: Int,
+    pub to: Int,
+    // whether anything was typed, and which of what is offered is chosen, -1
+    // for none
+    pub typed: Bool,
+    pub at: Int,
+}
+
+// A card that the pointer has: where it was taken, and where it is.
+pub struct Hand {
+    pub path: Str,
+    pub x: Float,
+    pub y: Float,
+    pub to_x: Float,
+    pub to_y: Float,
+}
+
+// What of it is seen, and what is being done to it.
+pub struct Reach {
+    pub x: Float,
+    pub y: Float,
+    pub cell: Option[Cell],
+    // the list that is open: "group", "show", "sort" or "filter"
+    pub list: Str,
+    pub hand: Option[Hand],
+}
+
+pub fn still() -> Reach { Reach { x: 0.0, y: 0.0, cell: None, list: "", hand: None } }
+
+// What a press does.
+pub enum Does {
+    // goes to a note
+    Visit(Str),
+    // a card, which can be taken elsewhere
+    Take(Str),
+    // writes a property of a note, or flips one that is true or false
+    Write(Str, Str),
+    Flip(Str, Str),
+    // sorts by a property
+    Sort(Str),
+    // a table or a board
+    View(Str),
+    // opens a list, and one line of what is open
+    List(Str),
+    Pick(Str),
+    // makes a note that is in this column
+    New(Str),
+    // nothing, over what is under it
+    Hold,
+}
+
+pub struct Spot {
+    x: Float,
+    y: Float,
+    width: Float,
+    height: Float,
+    does: Does,
+}
+
+pub struct Sight {
+    pub shapes: List[ui.Shape],
+    // the later over the earlier
+    spots: List[Spot],
+    // how large all of it is
+    pub width: Float,
+    pub height: Float,
+    pub edit: Option[ui.Edit],
+    // each column of a board: where it is, and what its notes have
+    columns: List[(Float, Float, Str)],
+}
+
+// ---------- what a note asks for ----------
+
+pub fn is_one(s: Str) -> Bool { ["table", "board"].contains(badge.field(s, "view")) }
+
+pub fn plan(v: vault.Vault, p: Str) -> Option[Plan] {
+    let s = v.text_of(p)?
+    if !is_one(s) { return None }
+    let named = badge.property(s, "folder")
+    let dir = if named == "" { vault.folder(p) } else { vault.within(v.root(p), if named == "." || named == "/" { "" } else { named }) }
+    let all = |key: Str| badge.each(badge.fields(s).find(|f| f.0.to_lower() == key)?.1 ?? "")
+    let sort = badge.property(s, "sort")
+    let back = sort.to_lower().ends_with(" desc")
+    let mut out = Plan { board: badge.field(s, "view") == "board", dir, by: badge.property(s, "group"), columns: all("columns"), show: all("show"), sort: if back { sort.slice(0, sort.len() - 5).trim() } else { sort }, back, filter: filter(badge.property(s, "filter")) }
+    let shown = badge.has(s, "show")
+    let there = known(v, p, out)
+    if out.by == "" { out.by = there.find(|k| k.to_lower() == "status") ?? "status" }
+    if !shown { out.show = there.filter(|k| !out.board || k.to_lower() != out.by.to_lower()).take(if out.board { 3 } else { 5 }) }
+    Some(out)
+}
+
+fn filter(s: Str) -> Option[(Str, Str, Bool)] {
+    let not = s.contains("!=")
+    let sign = if not { "!=" } else { "=" }
+    let i = s.index_of(sign)?
+    Some((s.slice(0, i).trim(), badge.bare(s.slice(i + sign.len(), s.len())), not))
+}
+
+// Every property its notes have, those of most of them first.
+pub fn known(v: vault.Vault, p: Str, plan: Plan) -> List[Str] {
+    let all = notes(v, p, plan).flat_map(|n| badge.fields(n.text).map(|f| f.0)).filter(|k| props.is_seen(k))
+    all.group_by(|k| k).entries().sort_by(|e| -e.1.len()).map(|e| e.0)
+}
+
+fn notes(v: vault.Vault, p: Str, plan: Plan) -> List[vault.Note] {
+    let under = if plan.dir == "" { "" } else { "{plan.dir}/" }
+    let templates = daily.templates(v)
+    v.notes.filter(|n| n.path != p && n.path.starts_with(under) && !is_one(n.text) && !templates.contains(n.path))
+}
+
+fn values(i: Item, key: Str) -> List[Str] { i.has.get(key.to_lower()) ?? [] }
+
+fn value(i: Item, key: Str) -> Str { values(i, key).join(", ") }
+
+// Its notes, in their order.
+pub fn items(v: vault.Vault, p: Str, plan: Plan) -> List[Item] {
+    let mut all = notes(v, p, plan).map(|n| Item { path: n.path, has: map(badge.fields(n.text).map(|f| (f.0.to_lower(), badge.each(f.1)))) })
+    if let Some((key, what, not)) = plan.filter { all = all.filter(|i| (values(i, key) + (if values(i, key).is_empty() { [""] } else { [] })).any(|s| s.to_lower() == what.to_lower()) != not) }
+    let name = |i: Item| vault.title(i.path).to_lower()
+    all = all.sort_by(name)
+    if plan.sort != "" && plan.sort.to_lower() != "name" { all = all.sort_by(|i| rank(value(i, plan.sort))) }
+    if !plan.back { return all }
+    // those without it are last both ways
+    let has = |i: Item| plan.sort == "" || plan.sort.to_lower() == "name" || value(i, plan.sort) != ""
+    all.filter(has).reverse() + all.filter(|i| !has(i))
+}
+
+// What puts numbers by how large they are, before words, and nothing last.
+fn rank(s: Str) -> (Int, Float, Int, Str) {
+    if s == "" { return (2, 0.0, 0, "") }
+    match s.parse_float() {
+        Some(n) => (0, n, 0, ""),
+        None => (1, 0.0, stage(s), s.to_lower()),
+    }
+}
+
+// How far along what a word says is, for those that say it.
+fn stage(s: Str) -> Int {
+    let known = ["idea", "backlog", "not started", "todo", "to do", "to-do", "open", "next", "planned", "doing", "in progress", "started", "active", "waiting", "blocked", "paused", "review", "in review", "done", "closed", "complete", "completed", "shipped", "dropped", "cancelled", "canceled"]
+    match known.with_index().find(|k| k.1 == s.to_lower()) {
+        Some((i, _)) => i,
+        None => 100,
+    }
+}
+
+// The columns of a board: those it names, then the others there are, and one for
+// notes in none of them where there is any.
+pub fn columns(plan: Plan, all: List[Item]) -> List[Str] {
+    let mut out = plan.columns
+    let more = all.flat_map(|i| values(i, plan.by).take(1)).distinct().sort_by(|s| (stage(s), s.to_lower()))
+    for s in more {
+        if !out.any(|c| c.to_lower() == s.to_lower()) { out.push(s) }
+    }
+    if out.is_empty() || all.any(|i| values(i, plan.by).is_empty()) { [""] + out } else { out }
+}
+
+fn column_of(plan: Plan, i: Item) -> Str { values(i, plan.by).first() ?? "" }
+
+// What is written in the note of a property that was written here as `s`: with
+// quotes where it would be something else without, and as a list where it was one.
+pub fn quoted(s: Str, had: Str) -> Str {
+    let one = |s: Str| if s == "" || (!["[", "]", "\{", "\}", "&", "*", "!", "|", ">", "'", "\"", "%", "@", "`", "#", "- ", "? "].any(|c| s.starts_with(c)) && !s.contains(": ") && !s.contains(" #") && !s.ends_with(":")) { s } else { "\"" + s.replace("\"", "'") + "\"" }
+    let list = had.starts_with("\n") || (had.trim().starts_with("[") && !had.trim().starts_with("[["))
+    let s = s.trim()
+    if !list { return one(s) }
+    if s == "" { "" } else { "[" + s.split(",").map(|x| x.trim()).filter(|x| x != "").map(one).join(", ") + "]" }
+}
+
+// What is offered for a cell: what the property is in the other notes.
+pub fn choices(all: List[Item], cell: Cell) -> List[Str] {
+    if cell.key == "" { return [] }
+    let there = all.flat_map(|i| values(i, cell.key)).group_by(|s| s).entries().map(|e| e.0).sort_by(|s| (stage(s), s.to_lower()))
+    // of a list, the last is being written
+    let w = cell.text.slice((cell.text.last_index_of(",") ?? -1) + 1, cell.text.len()).trim().to_lower()
+    let there = if cell.typed { there.filter(|s| s.to_lower().contains(w) && s.to_lower() != w) } else { there }
+    // each of many is no choice
+    if !cell.typed && there.len() > 12 { [] } else { there.take(8) }
+}
+
+// The lines of a list that is open, each with whether it is on.
+pub fn lines(v: vault.Vault, p: Str, plan: Plan, list: Str) -> List[(Str, Bool)] {
+    let there = known(v, p, plan)
+    match list {
+        "group" => (there + [plan.by]).distinct().map(|k| (k, k.to_lower() == plan.by.to_lower())),
+        "show" => (plan.show + there).distinct().take(16).map(|k| (k, plan.show.contains(k))),
+        "sort" => (["Name"] + there).take(16).map(|k| (k, k.to_lower() == plan.sort.to_lower() || (k == "Name" && plan.sort == ""))),
+        "filter" => {
+            let all = items(v, p, { plan with filter: None })
+            let one = |key: Str| all.flat_map(|i| values(i, key)).distinct().sort_by(|s| (stage(s), s.to_lower()))
+            let few = there.filter(|k| one(k).len() < 9 && one(k).len() < all.len())
+            let made = few.flat_map(|k| one(k).flat_map(|s| ["{k} = {s}", "{k} != {s}"])).take(20)
+            [("All notes", plan.filter.is_none())] + made.map(|s| (s, plan.filter == filter(s)))
+        },
+        _ => [],
+    }
+}
+
+// ---------- how it looks ----------
+
+pub fn edge() -> Float { 28.0 }
+
+fn row() -> Float { 32.0 }
+
+fn head() -> Float { 92.0 }
+
+fn wide() -> Float { 236.0 }
+
+fn ink(s: Str) -> ui.Ink {
+    match stage(s) {
+        100 => {},
+        n => {
+            return if n < 9 { ui.Grey } else if n < 13 { ui.Blue } else if n < 16 { ui.Orange } else if n < 18 { ui.Purple } else if n < 23 { ui.Green } else { ui.Grey }
+        },
+    }
+    let all = [ui.Blue, ui.Purple, ui.Pink, ui.Orange, ui.Teal, ui.Green, ui.Yellow]
+    all[s.to_lower().bytes().fold(7, |n, b| (n * 31 + b) % 100_003) % all.len()]
+}
+
+struct Painter {
+    f: fonts.Fonts,
+    out: Sight,
+}
+
+fn measured(self: Painter, s: Str, size: Float) -> Float { self.f.width(s, size, marks.typed()) }
+
+fn words(mut self: Painter, x: Float, y: Float, s: Str, size: Float, bold: Bool, ink: ui.Ink) { self.out.shapes.push(ui.Coded(x, y, s, size, bold, false, ui.Beside, ink)) }
+
+// Words no wider than their room, with a sign that there are more.
+fn cut(self: Painter, s: Str, size: Float, room: Float) -> Str {
+    let one = self.measured("m", size)
+    let most = (room / one).to_int()
+    let all = s.chars()
+    if all.len() <= most || most < 2 { s } else { all.take(most - 1).join("") + "…" }
+}
+
+fn spot(mut self: Painter, x: Float, y: Float, width: Float, height: Float, does: Does) { self.out.spots.push(Spot { x, y, width, height, does }) }
+
+// What a property is, in one line; how far it went.
+fn shown(mut self: Painter, x: Float, y: Float, all: List[Str], room: Float, pills: Bool) -> Float {
+    let size = 12.0
+    if !pills {
+        let s = self.cut(vault.bare(all.join(", ")), size, room)
+        self.words(x, y, s, size, false, if all.any(|s| s.starts_with("[[") || s.starts_with("http")) { ui.Blue } else { ui.Plain })
+        return self.measured(s, size)
+    }
+    let mut at = x
+    for s in all {
+        let s = self.cut(vault.bare(s), size - 0.5, room - 14.0)
+        let w = self.measured(s, size - 0.5) + 14.0
+        if at > x && at + w > x + room { break }
+        self.out.shapes.push(ui.Fill(marks.rounded_box(at, y - 10.0, w, 20.0, 5.0), ui.Sheer(ink(s), 0.18)))
+        self.words(at + 7.0, y, s, size - 0.5, false, ui.Plain)
+        at = at + w + 5.0
+    }
+    at - x
+}
+
+fn tick(mut self: Painter, x: Float, y: Float, on: Bool) {
+    let shape = marks.rounded(x, y - 7.0, 14.0, 3.5)
+    if !on { return self.out.shapes.push(ui.Stroke(marks.rounded(x + 0.6, y - 6.4, 12.8, 3.2), 1.2, ui.Faint)) }
+    self.out.shapes.push(ui.Fill(shape, ui.Accent))
+    self.out.shapes.push(ui.Stroke([(x + 3.2, y + 0.4), (x + 6.0, y + 3.2), (x + 11.0, y - 3.0)], 1.6, ui.Rgb(255, 255, 255)))
+}
+
+// A small button; where the next one goes.
+fn button(mut self: Painter, x: Float, y: Float, s: Str, on: Bool, does: Does) -> Float {
+    let w = self.measured(s, 12.0) + 18.0
+    if on { self.out.shapes.push(ui.Fill(marks.rounded_box(x, y - 13.0, w, 26.0, 6.0), ui.Sheer(ui.Grey, 0.18))) }
+    self.words(x + 9.0, y, s, 12.0, false, if on { ui.Plain } else { ui.Faint })
+    self.spot(x, y - 13.0, w, 26.0, does)
+    x + w + 2.0
+}
+
+// A list over the rest, under a place; it stays in the window.
+fn drop(mut self: Painter, x: Float, y: Float, all: List[(Str, Bool)], ticks: Bool, chosen: Int, room: (Float, Float)) {
+    if all.is_empty() { return }
+    let w = marks.smaller(all.fold(170.0, |n, l| marks.larger(n, self.measured(l.0, 12.0) + 50.0)), 360.0)
+    let h = all.len().to_float() * 26.0 + 10.0
+    let x = marks.larger(marks.smaller(x, room.0 - w - 8.0), 4.0)
+    let y = if y + h > room.1 && y - h - 34.0 > 0.0 { y - h - 34.0 } else { y }
+    self.out.shapes.push(ui.Fill(marks.rounded_box(x - 1.0, y - 0.5, w + 2.0, h + 3.0, 9.0), ui.Sheer(ui.Rgb(0, 0, 0), 0.12)))
+    self.out.shapes.push(ui.Fill(marks.rounded_box(x, y, w, h, 8.0), ui.Paper))
+    self.out.shapes.push(ui.Fill(marks.rounded_box(x, y, w, h, 8.0), layout.tint()))
+    self.out.shapes.push(ui.Stroke(marks.rounded_box(x, y, w, h, 8.0), 1.0, ui.Sheer(ui.Grey, 0.35)))
+    self.spot(x, y, w, h, Hold)
+    for (i, (s, on)) in all.with_index() {
+        let at = y + 5.0 + i.to_float() * 26.0 + 13.0
+        if i == chosen { self.out.shapes.push(ui.Fill(marks.rounded_box(x + 5.0, at - 13.0, w - 10.0, 26.0, 5.0), ui.Sheer(ui.Accent, 0.22))) }
+        if ticks {
+            if on { self.out.shapes.push(ui.Stroke([(x + 13.0, at + 0.5), (x + 16.5, at + 4.0), (x + 22.5, at - 4.0)], 1.5, ui.Accent)) }
+            self.words(x + 32.0, at, self.cut(s, 12.0, w - 40.0), 12.0, false, ui.Plain)
+        } else {
+            let _ = self.shown(x + 12.0, at, [s], w - 24.0, true)
+        }
+        self.spot(x, at - 13.0, w, 26.0, Pick(s))
+    }
+}
+
+// All that is drawn of it, so large, and what is pressed there.
+pub fn sight(v: vault.Vault, p: Str, plan: Plan, r: Reach, f: fonts.Fonts, width: Float, height: Float) -> Sight {
+    let mut t = Painter { f, out: Sight { shapes: [], spots: [], width, height, edit: None, columns: [] } }
+    let all = items(v, p, plan)
+    if plan.board { t.board(plan, r, all, width, height) } else { t.table(plan, r, all, width, height) }
+    // the head stays where it is
+    t.out.shapes.push(ui.Box(0.0, 0.0, width, head() - (if plan.board { 0.0 } else { 0.5 }), ui.Paper))
+    t.spot(0.0, 0.0, width, head(), Hold)
+    t.words(edge(), 30.0, vault.title(p), 20.0, true, ui.Plain)
+    let mut x = edge() - 9.0
+    let y = 64.0
+    x = t.button(x, y, "Table", !plan.board, View("table"))
+    x = t.button(x, y, "Board", plan.board, View("board")) + 10.0
+    let mut under = x
+    let sorted = "Sort: {if plan.sort == "" { "name" } else { plan.sort }}{if plan.back { " ↓" } else { "" }}"
+    let kept = match plan.filter {
+        Some((k, s, not)) => "{k} {if not { "is not" } else { "is" }} {if s == "" { "empty" } else { s }}",
+        None => "Filter",
+    }
+    for (id, s) in (if plan.board { [("group", "Group: {plan.by}")] } else { [] }) + [("sort", sorted), ("show", "Properties"), ("filter", kept)] {
+        if r.list == id { under = x }
+        x = t.button(x, y, s, r.list == id, List(id))
+    }
+    let count = if all.len() == 1 { "1 note" } else { "{all.len()} notes" }
+    if x + 100.0 < width { t.out.shapes.push(ui.Coded(width - edge(), y, count, 11.0, false, false, ui.Before, ui.Faint)) }
+    if r.list != "" { t.drop(under, y + 17.0, lines(v, p, plan, r.list), true, -1, (width, height)) }
+    if let Some(c) = r.cell && let Some(e) = t.out.edit && e.y > 0.0 {
+        t.drop(e.x - 6.0, e.y + e.height + 5.0, choices(all, c).map(|s| (s, false)), false, c.at, (width, height))
+    }
+    t.out
+}
+
+// Properties that are one of a few, which stand out in a colour.
+fn few(all: List[Item], key: Str) -> Bool {
+    let there = all.flat_map(|i| values(i, key))
+    let some = there.distinct()
+    some.len() < 9 && (some.len() < there.len() || there.any(|s| stage(s) < 100) || all.any(|i| values(i, key).len() > 1)) && !there.any(|s| s.len() > 24 || s.starts_with("[["))
+}
+
+fn writes(mut self: Painter, r: Reach, path: Str, key: Str, x: Float, y: Float, width: Float) -> Bool {
+    let Some(c) = r.cell else { return false }
+    if c.path != path || c.key != key { return false }
+    self.out.shapes.push(ui.Fill(marks.rounded_box(x - 6.0, y - 14.0, width + 8.0, 28.0, 5.0), ui.Sheer(ui.Accent, 0.12)))
+    self.out.edit = Some({ ui.edit(x - 2.0, y - 11.0, width, 22.0, c.text, c.from, c.to) with takes: ["Enter", "Escape", "Tab", "Up", "Down"] })
+    true
+}
+
+fn is_box(all: List[Str]) -> Bool { all.len() == 1 && (all[0] == "true" || all[0] == "false") }
+
+fn table(mut self: Painter, plan: Plan, r: Reach, all: List[Item], width: Float, height: Float) {
+    let keys = plan.show
+    // as wide as what is in them, and wider when there is room
+    let size = |k: Str| marks.smaller(all.take(200).fold(marks.larger(self.measured(k, 12.0) + 40.0, 96.0), |n, i| marks.larger(n, values(i, k).fold(20.0, |n, s| n + self.measured(vault.bare(s), 12.0) + 14.0))), 240.0)
+    let first = marks.smaller(all.take(200).fold(190.0, |n, i| marks.larger(n, self.measured(vault.title(i.path), 13.0) + 40.0)), 360.0)
+    let mut wides = [first] + keys.map(size)
+    let sum = wides.fold(0.0, |n, w| n + w)
+    let room = width - edge() * 2.0
+    if sum < room { wides[0] = marks.smaller(first + room - sum, marks.larger(first, room * 0.5)) }
+    let sum = wides.fold(0.0, |n, w| n + w)
+    let top = head() + 30.0
+    self.out.width = sum + edge() * 2.0
+    self.out.height = top + row() * (all.len() + 1).to_float() + 30.0
+    let hues = keys.map(|k| few(all, k))
+    let left = edge() - r.x
+    let from = marks.larger(left, 0.0)
+    let hair = ui.Sheer(ui.Grey, 0.22)
+    for (n, i) in all.with_index() {
+        let y = top + row() * n.to_float() - r.y
+        if y + row() < head() || y > height { continue }
+        let middle = y + row() / 2.0
+        let mut x = left
+        for (c, w) in wides.with_index() {
+            let own = if c == 0 { [] } else { values(i, keys[c - 1]) }
+            let key = if c == 0 { "" } else { keys[c - 1] }
+            if !self.writes(r, i.path, key, x + 2.0, middle, w - 14.0) {
+                if c == 0 {
+                    self.words(x, middle, self.cut(vault.title(i.path), 13.0, w - 14.0), 13.0, false, ui.Plain)
+                } else if is_box(own) {
+                    self.tick(x, middle, own[0] == "true")
+                } else {
+                    let _ = self.shown(x, middle, own, w - 14.0, hues[c - 1])
+                }
+            }
+            self.spot(x - 4.0, y, w, row(), if c == 0 { Visit(i.path) } else if is_box(own) { Flip(i.path, key) } else { Write(i.path, key) })
+            x = x + w
+        }
+        self.out.shapes.push(ui.Box(from, y + row() - 1.0, sum, 1.0, hair))
+    }
+    let y = top + row() * all.len().to_float() - r.y + row() / 2.0
+    self.words(left, y, "+ New", 12.0, false, ui.Faint)
+    self.spot(left - 4.0, y - row() / 2.0, sum, row(), New(""))
+    // their names, over what goes under them
+    self.out.shapes.push(ui.Box(0.0, head() - 1.0, width, 31.0, ui.Paper))
+    self.spot(0.0, head() - 1.0, width, 31.0, Hold)
+    let mut x = left
+    for (c, w) in wides.with_index() {
+        let key = if c == 0 { "Name" } else { keys[c - 1] }
+        let on = key.to_lower() == plan.sort.to_lower() || (c == 0 && plan.sort == "")
+        self.words(x, head() + 14.0, self.cut(key, 12.0, w - 24.0), 12.0, false, ui.Faint)
+        if on && (plan.back || plan.sort != "") {
+            let (a, y) = (x + self.measured(self.cut(key, 12.0, w - 24.0), 12.0) + 11.0, head() + 14.0)
+            let d = if plan.back { 2.0 } else { -2.0 }
+            self.out.shapes.push(ui.Stroke([(a - 3.5, y - d), (a, y + d), (a + 3.5, y - d)], 1.3, ui.Faint))
+        }
+        self.spot(x - 4.0, head(), w, 30.0, Sort(key))
+        x = x + w
+    }
+    self.out.shapes.push(ui.Box(from, head() + 29.0, sum, 1.0, ui.Sheer(ui.Grey, 0.35)))
+}
+
+fn board(mut self: Painter, plan: Plan, r: Reach, all: List[Item], width: Float, height: Float) {
+    let names = columns(plan, all)
+    let keys = plan.show.filter(|k| k.to_lower() != plan.by.to_lower())
+    let hues = keys.map(|k| few(all, k))
+    let step = wide() + 14.0
+    let mut tall = 0.0
+    let taken = match r.hand {
+        Some(h) if is_moving(h) => Some(h),
+        _ => None,
+    }
+    for (n, name) in names.with_index() {
+        let x = edge() - r.x + step * n.to_float()
+        self.out.columns.push((x, x + step, name))
+        let own = all.filter(|i| column_of(plan, i).to_lower() == name.to_lower())
+        // where a card would go
+        if let Some(h) = taken && h.to_x >= x && h.to_x < x + step { self.out.shapes.push(ui.Fill(marks.rounded_box(x - 6.0, head() + 2.0, wide() + 12.0, height - head() - 10.0, 10.0), ui.Sheer(ui.Accent, 0.07))) }
+        let mut y = head() + 40.0 - r.y
+        for i in own {
+            let high = self.card(plan, r, i, keys, hues, x, y, height)
+            y = y + high + 8.0
+        }
+        self.words(x + 10.0, y + 14.0, "+ New", 12.0, false, ui.Faint)
+        self.spot(x, y, wide(), 28.0, New(name))
+        tall = marks.larger(tall, y + r.y + 50.0)
+        // its name stays over them
+        self.out.shapes.push(ui.Box(x - 6.0, head(), step, 34.0, ui.Paper))
+        self.spot(x - 6.0, head(), step, 34.0, Hold)
+        let w = self.shown(x, head() + 16.0, [if name == "" { "No {plan.by}" } else { name }], wide() - 50.0, true)
+        self.words(x + w + 6.0, head() + 16.0, "{own.len()}", 11.0, false, ui.Faint)
+    }
+    self.out.width = step * names.len().to_float() + edge() * 2.0
+    self.out.height = tall
+    if let Some(h) = taken && let Some(i) = all.find(|i| i.path == h.path) {
+        let _ = self.card(plan, still(), i, keys, hues, h.to_x - wide() * 0.3, h.to_y - 18.0, height + 1000.0)
+    }
+}
+
+// Whether a card that was pressed is on its way.
+pub fn is_moving(h: Hand) -> Bool {
+    let (x, y) = (h.to_x - h.x, h.to_y - h.y)
+    x * x + y * y > 25.0
+}
+
+// A card, and how tall it is.
+fn card(mut self: Painter, plan: Plan, r: Reach, i: Item, keys: List[Str], hues: List[Bool], x: Float, y: Float, height: Float) -> Float {
+    let _ = plan
+    let own = keys.with_index().filter(|k| !values(i, k.1).is_empty())
+    // the name in one line or two
+    let room = wide() - 24.0
+    let name = vault.title(i.path)
+    let lines = self.folded(name, 13.0, room)
+    let high = 20.0 + lines.len().to_float() * 18.0 + own.len().to_float() * 25.0
+    if y + high < head() || y > height { return high }
+    let shape = marks.rounded_box(x, y, wide(), high, 8.0)
+    let lifted = match r.hand {
+        Some(h) => is_moving(h) && h.path == i.path,
+        None => false,
+    }
+    self.out.shapes.push(ui.Fill(shape, ui.Paper))
+    self.out.shapes.push(ui.Fill(shape, ui.Sheer(ui.Grey, if lifted { 0.04 } else { 0.1 })))
+    self.out.shapes.push(ui.Stroke(shape, 1.0, ui.Sheer(ui.Grey, 0.25)))
+    self.spot(x, y, wide(), high, Take(i.path))
+    let mut at = y + 19.0
+    if !self.writes(r, i.path, "", x + 12.0, at, room) {
+        for l in lines {
+            self.words(x + 12.0, at, l, 13.0, false, if lifted { ui.Faint } else { ui.Plain })
+            at = at + 18.0
+        }
+    } else {
+        at = at + 18.0 * lines.len().to_float()
+    }
+    at = at + 4.0
+    for (n, k) in own {
+        let all = values(i, k)
+        if is_box(all) {
+            self.tick(x + 12.0, at, all[0] == "true")
+            self.words(x + 33.0, at, self.cut(k, 11.5, room - 22.0), 11.5, false, ui.Faint)
+            self.spot(x + 6.0, at - 12.0, 26.0, 24.0, Flip(i.path, k))
+        } else if hues[n] {
+            let _ = self.shown(x + 12.0, at, all, room, true)
+        } else {
+            let s = self.cut(k, 11.5, room * 0.5)
+            self.words(x + 12.0, at, s, 11.5, false, ui.Faint)
+            let w = self.measured(s, 11.5) + 9.0
+            self.words(x + 12.0 + w, at, self.cut(vault.bare(all.join(", ")), 11.5, room - w), 11.5, false, ui.Plain)
+        }
+        at = at + 25.0
+    }
+    high
+}
+
+// Words in one line, or in two.
+fn folded(self: Painter, s: Str, size: Float, room: Float) -> List[Str] {
+    if self.measured(s, size) <= room { return [s] }
+    let mut a = ""
+    let all = s.split(" ")
+    let mut n = 0
+    while n < all.len() && self.measured(a + " " + all[n], size) <= room {
+        a = if a == "" { all[n] } else { "{a} {all[n]}" }
+        n = n + 1
+    }
+    if a == "" || n >= all.len() { return [self.cut(s, size, room)] }
+    [a, self.cut(all.skip(n).join(" "), size, room)]
+}
+
+pub fn at(self: Sight, x: Float, y: Float) -> Option[Does] { self.spots.filter(|s| x >= s.x && x < s.x + s.width && y >= s.y && y < s.y + s.height).last().map(|s| s.does) }
+
+// The column of a board that is there.
+pub fn column_at(self: Sight, x: Float) -> Option[Str] { self.columns.find(|c| x >= c.0 && x < c.1).map(|c| c.2) }
+
+// Where something can be pressed that does this, for tests.
+pub fn where_is(self: Sight, does: Does) -> Option[(Float, Float)] { self.spots.find(|s| s.does == does).map(|s| (s.x + s.width / 2.0, s.y + s.height / 2.0)) }
+
+fn some() -> vault.Vault {
+    let n = |p: Str, t: Str| vault.Note { path: p, text: t }
+    vault.Vault {
+        notes: [
+            n("All.md", "---\nview: board\nfolder: work\ncolumns: [To do, Doing]\nfilter: status != Dropped\n---\n"),
+            n("work/a.md", "---\nstatus: Done\ndue: 2026-03-01\ntags: [x, y]\n---\n"),
+            n("work/b.md", "---\nstatus: doing\ndue: 2026-01-01\nok: true\n---\n"),
+            n("work/c.md", "text"),
+            n("work/d.md", "---\nstatus: Dropped\n---\n"),
+            n("work/table.md", "---\nview: table\nsort: due desc\nshow: [due, ok]\n---\n"),
+        ],
+        folders: ["work"],
+        roots: [],
+    }
+}
+
+test "what a note asks for" {
+    let v = some()
+    let b = plan(v, "All.md") ?? panic("none")
+    assert_eq((b.board, b.dir, b.by, b.show), (true, "work", "status", ["due", "tags", "ok"]))
+    let all = items(v, "All.md", b)
+    assert_eq(all.map(|i| i.path), ["work/a.md", "work/b.md", "work/c.md"])
+    assert_eq(columns(b, all), ["", "To do", "Doing", "Done"])
+    let t = plan(v, "work/table.md") ?? panic("none")
+    assert_eq((t.board, t.dir, t.sort, t.back), (false, "work", "due", true))
+    // those without it are last
+    assert_eq(items(v, "work/table.md", t).map(|i| i.path), ["work/a.md", "work/b.md", "work/c.md", "work/d.md"])
+    assert(plan(v, "work/a.md").is_none())
+    assert_eq(lines(v, "All.md", b, "filter").filter(|l| l.1), [("status != Dropped", true)])
+}
+
+test "how a property is written" {
+    assert_eq((quoted("a", ""), quoted("[[b]]", ""), quoted("a: b", "x"), quoted("a, b", "[c]"), quoted("a, b", "c")), ("a", "\"[[b]]\"", "\"a: b\"", "[a, b]", "a, b"))
+}
+
+test "what is pressed" {
+    let v = some()
+    let f = fonts.load()
+    let see = |p: Str, r: Reach| sight(v, p, plan(v, p) ?? panic("none"), r, f, 900.0, 600.0)
+    let t = see("work/table.md", still())
+    for does in [Visit("work/a.md"), Write("work/a.md", "due"), Flip("work/b.md", "ok"), Sort("due"), View("board"), List("show"), New("")] {
+        let (x, y) = t.where_is(does) ?? panic("nowhere")
+        assert_eq(t.at(x, y), Some(does))
+    }
+    let b = see("All.md", still())
+    let (x, y) = b.where_is(Take("work/b.md")) ?? panic("nowhere")
+    assert_eq((b.column_at(x), b.at(x, y)), (Some("Doing"), Some(Take("work/b.md"))))
+    // a list over the rest
+    let l = see("All.md", { still() with list: "sort" })
+    assert(l.where_is(Pick("due")).is_some())
+    let c = Cell { path: "work/b.md", key: "due", text: "", from: 0, to: 0, typed: false, at: -1 }
+    let e = see("work/table.md", { still() with cell: Some(c) })
+    assert(e.edit.is_some() && e.where_is(Pick("2026-03-01")).is_some())
+}

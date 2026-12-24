@@ -9,6 +9,7 @@ use app/edit
 use app/offer
 use app/parts
 use app/props
+use app/shelf
 use app/state
 use app/vault
 use md/blocks
@@ -43,6 +44,8 @@ pub enum Msg {
     Take(Int),
     Leave,
     Hear(ui.Input),
+    // the same where a note shows others as a table or a board
+    Stir(ui.Input),
     // a note with what a template says, by that one's path
     Begin(Str),
     // a line of the headings beside the page, by how far down it was pressed
@@ -154,13 +157,15 @@ fn own_menu(a: state.App, i: Int) -> List[ui.Entry[Msg]] {
             [
                 on("New Note", "new"),
                 on("New Folder", "new-folder"),
+                on("Table of Its Notes", "table"),
+                on("Board of Its Notes", "board"),
                 ui.Line,
                 ui.Tick("Share with Assistants", "", h.shared, Share(h.path)),
                 ui.Line,
                 when(a.homes.len() > 1, ui.Item("Close “{h.name}”", "", Close(h.path))),
             ]
         },
-        Folder => [on("New Note", "new"), on("New Folder", "new-folder"), ui.Line, on("Rename", "rename"), on("Delete", "delete")],
+        Folder => [on("New Note", "new"), on("New Folder", "new-folder"), on("Table of Its Notes", "table"), on("Board of Its Notes", "board"), ui.Line, on("Rename", "rename"), on("Delete", "delete")],
         Note | Favorite => [
             ui.Tick("Favorite", "", a.favorites.contains(r.path), On(r.path, "favorite")),
             on("Open in New Tab", "tab"),
@@ -256,6 +261,7 @@ fn menus(a: state.App) -> List[ui.Menu[Msg]] {
             item("New Note", "N", "new"),
             item("New Folder", "shift+N", "new-folder"),
             ui.Submenu(ui.Menu("New from Template", daily.templates(a.vault).map(|p| ui.Item(vault.title(p), "", Begin(p))) + [ui.Line, item("New Template", "", "new-template")])),
+            ui.Submenu(ui.Menu("New View of Notes", [item("Table", "", "new-table"), item("Board", "", "new-board")])),
             when(open, item("New Tab", "T", "tab")),
             when(a.tabs.len() > 1, item("Close Tab", if a.tabs.len() > 1 { "W" } else { "" }, "close-tab")),
             ui.Line,
@@ -459,7 +465,7 @@ fn inks(s: Str) -> List[(Int, Int, ui.Ink)] {
 
 // The parts of the note that have a grip, while it is written as it looks.
 fn taken_by_hand(a: state.App) -> List[ui.Part] {
-    if a.mode != state.Paged || a.open.is_none() { return [] }
+    if a.mode != state.Paged || a.open.is_none() || a.shelf().is_some() { return [] }
     let at = parts.starts(a.text())
     a.pieces.map(|p| {
         let folds = p.level > 0 && a.heads.any(|h| h.line == p.line && parts.has_more(h))
@@ -467,9 +473,18 @@ fn taken_by_hand(a: state.App) -> List[ui.Part] {
     })
 }
 
+// The notes of a folder, for a note that shows them.
+fn shelf_of(a: state.App) -> ui.Node[Msg] {
+    let Some(plan) = a.shelf() else { return ui.Label("") }
+    let seen = a.shelf_seen(plan)
+    ui.Canvas({ ui.board(seen.shapes) with edit: seen.edit }, "The notes", [], |i| Stir(i))
+}
+
 pub fn view(a: state.App) -> ui.Node[Msg] {
     let page = ui.Canvas(board(a), "The page", [], |i| Hear(i))
+    let plan = a.shelf()
     let body = match a.open {
+        Some(_) if plan.is_some() => shelf_of(a),
         Some(p) if a.mode == state.Paged => {
             let page = { ui.draft(p, a.text(), a.from, a.to) with looks: a.form.looks, blocks: a.form.blocks, size: a.size, measure: a.page_width(), hint: begin() }
             ui.Page(page, "The note’s text", |s, from, to| Wrote(s, from, to), |at| Led(at))
@@ -481,7 +496,7 @@ pub fn view(a: state.App) -> ui.Node[Msg] {
         },
         _ => page,
     }
-    let body = if a.outline && a.open.is_some() { ui.Row([ui.Grow(body), outline(a)]) } else { body }
+    let body = if a.outline && a.open.is_some() && plan.is_none() { ui.Row([ui.Grow(body), outline(a)]) } else { body }
     let undo = if a.gone.is_some() { [ui.Button("Undo", Do("restore"))] } else { [] }
     let main = if a.told == "" { body } else { ui.Column([ui.Grow(body), ui.Row([ui.Grow(ui.Label(a.told))] + undo + [ui.IconButton(ui.Cross, "Dismiss", Do("ok"))])]) }
     let all = rows(a)
@@ -576,6 +591,10 @@ fn act(mut a: state.App, m: Msg) {
         Take(i) => if let Some(q) = a.asked() && let Some(o) = a.offers().get(i) { take(mut a, q, o.what) },
         Leave => if let Some(q) = a.asked() { a.quiet = q.at },
         Hear(what) => hear(mut a, what),
+        Stir(what) => match what {
+            ui.Sized(_, _) => hear(mut a, what),
+            _ => if let Some(plan) = a.shelf() { a.shelf_hears(plan, what) },
+        },
         Named(name) => a.named(name),
         News(root, disk.Changed(all, folders)) => a.hear(root, all, folders),
         News(root, disk.Trouble(why)) => { (a.told, a.failing) = (why, root) },
@@ -655,6 +674,10 @@ fn on(mut a: state.App, p: Str, id: Str) {
             a.folder = p
             a.begin_folder()
         },
+        "table" | "board" => {
+            a.folder = p
+            a.begin_shelf(id)
+        },
         "rename" => name_it(mut a, p, if vault.is_note(p) { vault.title(p) } else { desk.name(p) }),
         "delete" => a.discard(p),
         "favorite" => a.favor(p),
@@ -672,6 +695,8 @@ fn command(mut a: state.App, id: Str) {
         "new-folder" => a.begin_folder(),
         "open" => a.tasks.push(state.Pick(a.homes.map(|h| h.path))),
         "restore" => a.restore(),
+        "new-table" => a.begin_shelf("table"),
+        "new-board" => a.begin_shelf("board"),
         "new-template" => a.begin_template(),
         "today" => a.today(),
         "day-before" => if let Some(p) = a.day_beside(false) { a.visit(p) },
@@ -1003,6 +1028,44 @@ test "parts by hand, folding and the outline" {
     assert_eq(t.state.from, 8)
     assert(t.menu("Fold All"))
     assert(t.menu("Unfold All"))
+}
+
+test "a board and a table of notes" {
+    let mut t = opened()
+    assert(t.menu("Page"))
+    assert(t.menu_at("work", "Board of Its Notes"))
+    assert(t.name(None))
+    assert(t.hear("The notes", ui.Sized(900.0, 600.0)))
+    let where_is = |t: ui.Trial[state.App, Msg], does: shelf.Does| t.state.shelf_seen(t.state.shelf() ?? panic("none")).where_is(does) ?? panic("nowhere")
+    let press = |mut t: ui.Trial[state.App, Msg], does: shelf.Does| {
+        let (x, y) = where_is(t, does)
+        t.hear("The notes", ui.Down(x, y, 1, ui.held(false, false, false))) && t.hear("The notes", ui.Up(x, y))
+    }
+    let key = |mut t: ui.Trial[state.App, Msg], k: Str| t.hear("The notes", ui.Pressed(k, ui.held(false, false, false)))
+    // a card goes in another column
+    let (x, y) = where_is(t, shelf.Take("work/b.md"))
+    let (to, _) = where_is(t, shelf.New("Doing"))
+    assert(t.hear("The notes", ui.Down(x, y, 1, ui.held(false, false, false))))
+    assert(t.hear("The notes", ui.Moved(to, y)))
+    assert(t.hear("The notes", ui.Up(to, y)))
+    assert_eq(t.state.vault.text_of("work/b.md"), Some("---\nstatus: Doing\n---\n\n# B\ntea"))
+    // and a new one there, named where it stands
+    assert(press(mut t, shelf.New("Done")))
+    assert(t.hear("The notes", ui.Edited("Cups", 4, 4)))
+    assert(key(mut t, "Enter"))
+    assert_eq(t.state.vault.text_of("work/Cups.md"), Some("---\nstatus: Done\n---\n"))
+    // as a table, where a cell is written or chosen
+    assert(press(mut t, shelf.View("table")))
+    assert(press(mut t, shelf.Write("work/b.md", "status")))
+    assert(key(mut t, "Down") && key(mut t, "Down") && key(mut t, "Enter"))
+    assert(t.state.vault.text_of("work/b.md")?.contains("status: Done") ?? false)
+    assert(press(mut t, shelf.Sort("status")))
+    assert(press(mut t, shelf.List("filter")))
+    assert(press(mut t, shelf.Pick("All notes")))
+    assert_eq(t.state.text(), "---\nview: table\ngroup: status\ncolumns: [To do, Doing, Done]\nsort: status\n---\n")
+    // the note is there before the button is up
+    assert(!press(mut t, shelf.Visit("work/b.md")))
+    assert_eq(t.state.open, Some("work/b.md"))
 }
 
 test "properties on the page" {

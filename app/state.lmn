@@ -11,6 +11,7 @@ use app/edit
 use app/offer
 use app/parts
 use app/props
+use app/shelf
 use app/vault
 use md/blocks
 use page/fonts
@@ -132,6 +133,8 @@ pub struct App {
     learned: Option[(Str, List[parts.Fold])],
     // the folded headings of each note
     folds: Map[Str, List[parts.Fold]],
+    // of a note that shows others as a table or a board, what is seen of it
+    pub reach: shelf.Reach,
     // the clock on the wall
     pub now: Int[ms],
     // a note that began with a template, whose title it has once it is named: its
@@ -206,6 +209,7 @@ pub fn launch(v: vault.Vault, f: fonts.Fonts) -> App {
         shut: [],
         learned: None,
         folds: map(),
+        reach: shelf.still(),
         now: 0ms,
         began: None,
         recent: [],
@@ -672,6 +676,7 @@ fn go(mut self: App, p: Str) {
     if self.open != Some(p) {
         self.open = Some(p)
         self.stale = true
+        self.reach = shelf.still()
         // where the text of a heading starts, past its signs
         let s = self.text()
         let from = badge.text_at(s)
@@ -746,6 +751,227 @@ pub fn follow_link(mut self: App, name: Str, heading: Str) {
     }
     if heading != "" && let Some(line) = vault.heading(self.text(), heading) {
         self.jump(line)
+    }
+}
+
+// ---------- tables and boards of notes ----------
+
+// What the open note shows of others, when it is seen as a page.
+pub fn shelf(self: App) -> Option[shelf.Plan] {
+    if self.mode != Paged && self.mode != Reading { return None }
+    shelf.plan(self.vault, self.open?)
+}
+
+pub fn shelf_seen(self: App, plan: shelf.Plan) -> shelf.Sight { shelf.sight(self.vault, self.open ?? "", plan, self.reach, self.fonts, self.width, self.height) }
+
+// Has it look further, no further than there is something.
+pub fn reach_to(mut self: App, x: Float, y: Float) {
+    let Some(plan) = self.shelf() else { return }
+    let all = self.shelf_seen(plan)
+    let within = |n: Float, most: Float| if n > most && most > 0.0 { most } else if n < 0.0 || most <= 0.0 { 0.0 } else { n }
+    (self.reach.x, self.reach.y) = (within(x, all.width - self.width), within(y, all.height - self.height))
+}
+
+// Makes a note that shows those of its folder, and asks for its name.
+pub fn begin_shelf(mut self: App, kind: Str) {
+    self.look_for("")
+    let p = self.vault.free(self.place(), badge.titled(kind))
+    // the columns that a board begins with, while no note says any
+    let plan = "---\nview: {kind}\n---\n"
+    let there = self.vault.notes.any(|n| vault.folder(n.path).starts_with(vault.folder(p)) && badge.property(n.text, "status") != "")
+    if !self.make(p, if kind == "board" && !there { "---\nview: board\ngroup: status\ncolumns: [To do, Doing, Done]\n---\n" } else { plan }) { return }
+    self.naming = Some((p, vault.title(p)))
+}
+
+// Writes a property of a note; "" leaves its name alone.
+pub fn put_property(mut self: App, p: Str, key: Str, value: Str) {
+    let Some(had) = self.vault.text_of(p) else { return }
+    let old = badge.fields(had).find(|f| f.0.to_lower() == key.to_lower())
+    if old.is_none() && value.trim() == "" { return }
+    let (name, was) = old ?? (key, "")
+    if old.is_some() && badge.property(had, key) == value.trim() { return }
+    let now = badge.with_property(had, name, shelf.quoted(value, was))
+    if self.open == Some(p) {
+        self.write(edit.Draft { text: now, from: edit.follow(had, now, self.from), to: edit.follow(had, now, self.to) })
+    } else {
+        self.save(p, now)
+    }
+}
+
+// One of the open note's own, or with "" none.
+fn plan_as(mut self: App, key: Str, value: Str) {
+    let had = self.text()
+    let now = if value == "" { badge.with_field(had, key, "") } else { badge.with_property(had, key, value) }
+    if now != had { self.write(edit.Draft { text: now, from: edit.follow(had, now, self.from), to: edit.follow(had, now, self.to) }) }
+}
+
+fn write_cell(mut self: App, p: Str, key: Str) {
+    let s = if key == "" { vault.title(p) } else { badge.property(self.vault.text_of(p) ?? "", key) }
+    self.reach.cell = Some(shelf.Cell { path: p, key, text: s, from: 0, to: s.len(), typed: false, at: -1 })
+}
+
+// Keeps what was written in a cell.
+fn end_cell(mut self: App) {
+    let Some(c) = self.reach.cell else { return }
+    self.reach.cell = None
+    if c.key != "" { return self.put_property(c.path, c.key, c.text) }
+    let name = c.text.trim()
+    if name == "" || name == vault.title(c.path) { return }
+    if name.contains("/") {
+        self.told = "A name can’t have a / in it here."
+        return
+    }
+    let _ = self.move(c.path, vault.within(vault.folder(c.path), "{name}.md"))
+}
+
+// What a press on it does.
+pub fn stir(mut self: App, plan: shelf.Plan, does: Option[shelf.Does], x: Float, y: Float) {
+    let p = self.open ?? ""
+    // what is open closes with a press beside it, which does nothing else
+    let on = match does {
+        Some(shelf.Pick(_)) => true,
+        Some(shelf.List(_)) => self.reach.list != "",
+        _ => false,
+    }
+    if !on && self.reach.list != "" {
+        if does != Some(shelf.Hold) { self.reach.list = "" }
+        return
+    }
+    if !on { self.end_cell() }
+    match does {
+        Some(shelf.Visit(q)) => self.visit(q),
+        Some(shelf.Take(q)) => { self.reach.hand = Some(shelf.Hand { path: q, x, y, to_x: x, to_y: y }) },
+        Some(shelf.Write(q, key)) => self.write_cell(q, key),
+        Some(shelf.Flip(q, key)) => self.put_property(q, key, if badge.property(self.vault.text_of(q) ?? "", key) == "true" { "false" } else { "true" }),
+        Some(shelf.Sort(key)) => self.sort_by(plan, key),
+        Some(shelf.View(kind)) => {
+            self.plan_as("view", kind)
+            (self.reach.x, self.reach.y) = (0.0, 0.0)
+        },
+        Some(shelf.List(id)) => { self.reach.list = if self.reach.list == id { "" } else { id } },
+        Some(shelf.New(column)) => self.one_more(plan, column),
+        Some(shelf.Pick(s)) => match self.reach.list {
+            "" => self.pick(s),
+            "group" => {
+                // its columns are of the other
+                self.plan_as("columns", "")
+                self.plan_as("group", s)
+                self.reach.list = ""
+            },
+            "show" => {
+                let now = if plan.show.contains(s) { plan.show.filter(|k| k != s) } else { plan.show + [s] }
+                self.plan_as("show", "[{now.join(", ")}]")
+            },
+            "sort" => {
+                self.sort_by(plan, s)
+                self.reach.list = ""
+            },
+            _ => {
+                self.plan_as("filter", if s == "All notes" { "" } else { s })
+                self.reach.list = ""
+            },
+        },
+        Some(shelf.Hold) | None => {},
+    }
+    let _ = p
+}
+
+// By this, then from its last, then by the names again.
+fn sort_by(mut self: App, plan: shelf.Plan, key: Str) {
+    let same = key.to_lower() == plan.sort.to_lower() || (key == "Name" && plan.sort == "")
+    let to = if !same { key } else if !plan.back { "{key} desc" } else { "" }
+    self.plan_as("sort", if to == "Name" { "" } else { to })
+}
+
+// Has one of what is offered in the cell that is written, or takes it out of
+// several.
+fn pick(mut self: App, s: Str) {
+    let Some(c) = self.reach.cell else { return }
+    let had = badge.fields(self.vault.text_of(c.path) ?? "").find(|f| f.0.to_lower() == c.key.to_lower())?.1 ?? ""
+    self.reach.cell = None
+    if !had.starts_with("\n") && !had.starts_with("[") || had.starts_with("[[") { return self.put_property(c.path, c.key, s) }
+    let all = badge.each(had)
+    self.put_property(c.path, c.key, (if all.contains(s) { all.filter(|x| x != s) } else { all + [s] }).join(", "))
+}
+
+// Makes a note in the folder, in this column, and asks for its name where it
+// stands.
+fn one_more(mut self: App, plan: shelf.Plan, column: Str) {
+    let p = self.vault.free(plan.dir, "Untitled")
+    if self.refused(p) { return }
+    self.make_dirs(plan.dir)
+    // one that would not be seen is made to be
+    let mut text = if column == "" { "" } else { "---\n{plan.by}: {shelf.quoted(column, "")}\n---\n" }
+    if let Some((key, what, false)) = plan.filter && what != "" && !badge.has(text, key) { text = badge.with_property(text, key, shelf.quoted(what, "")) }
+    self.save(p, text)
+    self.write_cell(p, "")
+    // in sight of it
+    let all = shelf.sight(self.vault, self.open ?? "", plan, { self.reach with y: 0.0 }, self.fonts, self.width, 1_000_000.0)
+    if let Some(e) = all.edit && (e.y - self.reach.y < 130.0 || e.y - self.reach.y > self.height - 60.0) { self.reach_to(self.reach.x, e.y - self.height * 0.5) }
+}
+
+// What the canvas hears while it shows one.
+pub fn shelf_hears(mut self: App, plan: shelf.Plan, what: ui.Input) {
+    match what {
+        ui.Wheel(dx, dy) => self.reach_to(self.reach.x + dx, self.reach.y + dy),
+        ui.Down(x, y, _, _) => self.stir(plan, self.shelf_seen(plan).at(x, y), x, y),
+        ui.Moved(x, y) => if let Some(h) = self.reach.hand {
+            self.reach.hand = Some({ h with to_x: x, to_y: y })
+            // further, at the window's sides
+            if shelf.is_moving(h) {
+                let by = if x < 24.0 { -14.0 } else if x > self.width - 24.0 { 14.0 } else { 0.0 }
+                if by != 0.0 { self.reach_to(self.reach.x + by, self.reach.y) }
+            }
+        },
+        ui.Up(x, _) => if let Some(h) = self.reach.hand {
+            let to = self.shelf_seen(plan).column_at(x)
+            self.reach.hand = None
+            if !shelf.is_moving(h) { return self.visit(h.path) }
+            if let Some(column) = to { self.put_property(h.path, plan.by, column) }
+        },
+        ui.Edited(s, from, to) => if let Some(c) = self.reach.cell {
+            self.reach.cell = Some({ c with text: s, from, to, typed: c.typed || s != c.text, at: if s != c.text { -1 } else { c.at } })
+        },
+        ui.Pressed(key, held) => self.shelf_key(plan, key, held),
+        _ => {},
+    }
+}
+
+fn shelf_key(mut self: App, plan: shelf.Plan, key: Str, held: ui.Held) {
+    let Some(c) = self.reach.cell else {
+        match key {
+            "Escape" => { (self.reach.list, self.reach.hand) = ("", None) },
+            "Down" => self.reach_to(self.reach.x, self.reach.y + 40.0),
+            "Up" => self.reach_to(self.reach.x, self.reach.y - 40.0),
+            "Right" => self.reach_to(self.reach.x + 40.0, self.reach.y),
+            "Left" => self.reach_to(self.reach.x - 40.0, self.reach.y),
+            "PageDown" | " " => self.reach_to(self.reach.x, self.reach.y + self.height * 0.8),
+            "PageUp" => self.reach_to(self.reach.x, self.reach.y - self.height * 0.8),
+            "Home" => self.reach_to(0.0, 0.0),
+            "End" => self.reach_to(self.reach.x, 1_000_000_000.0),
+            _ => {},
+        }
+        return
+    }
+    let all = shelf.choices(shelf.items(self.vault, self.open ?? "", plan), c)
+    match key {
+        "Escape" => { self.reach.cell = None },
+        "Down" => { self.reach.cell = Some({ c with at: (c.at + 1).min(all.len() - 1) }) },
+        "Up" => { self.reach.cell = Some({ c with at: (c.at - 1).max(-1) }) },
+        "Enter" => match all.get(c.at) {
+            Some(s) if c.at >= 0 => self.pick(s),
+            _ => self.end_cell(),
+        },
+        "Tab" => {
+            // the next one of the line; a name may be another by then
+            let keys = [""] + plan.show
+            let next = (keys.with_index().find(|k| k.1 == c.key)?.0 ?? 0) + (if held.shift { -1 } else { 1 })
+            let to = if c.key == "" && c.text.trim() != "" { vault.within(vault.folder(c.path), "{c.text.trim()}.md") } else { c.path }
+            self.end_cell()
+            let p = if self.vault.find(to).is_some() { to } else { c.path }
+            if !plan.board && next >= 0 && next < keys.len() && self.vault.find(p).is_some() { self.write_cell(p, keys[next]) }
+        },
+        _ => {},
     }
 }
 

@@ -139,7 +139,13 @@ pub fn with_field(s: Str, key: Str, value: Str) -> Str {
 // A note's line in the sidebar.
 pub fn place(title: Str, s: Str) -> ui.Place {
     let of = |name: Str| icons().find(|i| i.0 == name)
-    let line = ui.Place(of(field(s, "icon"))?.1 ?? ui.Document, title)
+    // notes that show others have their own
+    let usual = match field(s, "view") {
+        "table" => ui.Table,
+        "board" => ui.Columns,
+        _ => ui.Document,
+    }
+    let line = ui.Place(of(field(s, "icon"))?.1 ?? usual, title)
     match colors().find(|c| c.0 == field(s, "color")) {
         Some((_, ink)) => ui.Inked(ink, line),
         None => line,
