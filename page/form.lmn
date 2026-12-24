@@ -3,6 +3,7 @@
 // can't be written in place, such as a table, is a picture until then.
 //
 // The text stays as it is: this only says how it is shown (`ui.Page`).
+use app/badge
 use app/props
 use app/vault
 use md/blocks
@@ -618,7 +619,7 @@ pub fn form(p: layout.Paper, doc: blocks.Doc, s: Str, from: Int, to: Int, width:
                 m.within(i, z, own)
                 // a line of `=` under it
                 for (_, a, z) in lines.skip(1) { m.sign(a, z, true, pen()) }
-                m.out.blocks.push({ ui.block(a, z) with before: if nth == 0 { 0.0 } else {
+                m.out.blocks.push({ ui.block(a, z) with before: if nth == 0 || (nth == 1 && a <= badge.text_at(s)) { 0.0 } else {
                     p.size * (if n < 3 { 1.0 } else { 0.7 })
                 }, after: if apart && shut.is_none() { 0.0 } else { p.size * 0.35 } })
                 if let Some((line, a, z)) = shut {
