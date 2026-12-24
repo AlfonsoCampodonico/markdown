@@ -12,6 +12,7 @@ use app/props
 use app/shelf
 use app/state
 use app/vault
+use app/web
 use md/blocks
 use md/tint
 use page/fonts
@@ -46,6 +47,8 @@ pub enum Msg {
     Hear(ui.Input),
     // the same where a note shows others as a table or a board
     Stir(ui.Input),
+    // and where all notes and their links are seen
+    Roam(ui.Input),
     // a note with what a template says, by that one's path
     Begin(Str),
     // a line of the headings beside the page, by how far down it was pressed
@@ -328,6 +331,7 @@ fn menus(a: state.App) -> List[ui.Menu[Msg]] {
         ui.Menu("View", ways(a) + [
             ui.Line,
             when(open, ui.Tick("Outline", "alt+O", a.outline, Do("outline"))),
+            ui.Tick("Graph", "shift+G", a.web.is_some(), Do("graph")),
             when(paged && a.heading_here().is_some(), item(if a.heading_here().map(|l| a.shut.contains(l)) == Some(true) { "Unfold Section" } else { "Fold Section" }, "alt+F", "fold")),
             when(paged && !a.heads.is_empty(), item("Fold All", "", "fold-all")),
             when(paged && !a.heads.is_empty(), item("Unfold All", "", "unfold-all")),
@@ -385,7 +389,7 @@ fn dress(a: state.App) -> List[ui.Entry[Msg]] {
 
 // The menu at the window's end, with what the note in it is asked for most.
 fn more(a: state.App) -> List[ui.Entry[Msg]] {
-    ways(a) + [ui.Line, ui.Tick("Outline", "alt+O", a.outline, Do("outline")), ui.Line] + dress(a) + [
+    ways(a) + [ui.Line, ui.Tick("Outline", "alt+O", a.outline, Do("outline")), ui.Tick("Graph", "shift+G", a.web.is_some(), Do("graph")), ui.Line] + dress(a) + [
         ui.Line,
         item("Rename Note", "R", "rename"),
         item("Move Note", "", "move"),
@@ -465,12 +469,19 @@ fn inks(s: Str) -> List[(Int, Int, ui.Ink)] {
 
 // The parts of the note that have a grip, while it is written as it looks.
 fn taken_by_hand(a: state.App) -> List[ui.Part] {
-    if a.mode != state.Paged || a.open.is_none() || a.shelf().is_some() { return [] }
+    if a.mode != state.Paged || a.open.is_none() || a.web.is_some() || a.shelf().is_some() { return [] }
     let at = parts.starts(a.text())
     a.pieces.map(|p| {
         let folds = p.level > 0 && a.heads.any(|h| h.line == p.line && parts.has_more(h))
         ui.part(at[p.line], at[p.end] - 1, if folds { Some(a.shut.contains(p.line)) } else { None })
     })
+}
+
+fn web_of(a: state.App) -> ui.Node[Msg] {
+    match a.web {
+        Some(w) => ui.Canvas(w.draw(a.vault, a.open ?? "", a.fonts, a.width, a.height), "The graph", [], |i| Roam(i)),
+        None => ui.Label(""),
+    }
 }
 
 // The notes of a folder, for a note that shows them.
@@ -484,6 +495,7 @@ pub fn view(a: state.App) -> ui.Node[Msg] {
     let page = ui.Canvas(board(a), "The page", [], |i| Hear(i))
     let plan = a.shelf()
     let body = match a.open {
+        _ if a.web.is_some() => web_of(a),
         Some(_) if plan.is_some() => shelf_of(a),
         Some(p) if a.mode == state.Paged => {
             let page = { ui.draft(p, a.text(), a.from, a.to) with looks: a.form.looks, blocks: a.form.blocks, size: a.size, measure: a.page_width(), hint: begin() }
@@ -496,7 +508,7 @@ pub fn view(a: state.App) -> ui.Node[Msg] {
         },
         _ => page,
     }
-    let body = if a.outline && a.open.is_some() && plan.is_none() { ui.Row([ui.Grow(body), outline(a)]) } else { body }
+    let body = if a.outline && a.open.is_some() && plan.is_none() && a.web.is_none() { ui.Row([ui.Grow(body), outline(a)]) } else { body }
     let undo = if a.gone.is_some() { [ui.Button("Undo", Do("restore"))] } else { [] }
     let main = if a.told == "" { body } else { ui.Column([ui.Grow(body), ui.Row([ui.Grow(ui.Label(a.told))] + undo + [ui.IconButton(ui.Cross, "Dismiss", Do("ok"))])]) }
     let all = rows(a)
@@ -591,6 +603,10 @@ fn act(mut a: state.App, m: Msg) {
         Take(i) => if let Some(q) = a.asked() && let Some(o) = a.offers().get(i) { take(mut a, q, o.what) },
         Leave => if let Some(q) = a.asked() { a.quiet = q.at },
         Hear(what) => hear(mut a, what),
+        Roam(what) => {
+            if let ui.Sized(_, _) = what { hear(mut a, what) }
+            a.web_hears(what)
+        },
         Stir(what) => match what {
             ui.Sized(_, _) => hear(mut a, what),
             _ => if let Some(plan) = a.shelf() { a.shelf_hears(plan, what) },
@@ -644,6 +660,7 @@ fn take(mut a: state.App, q: offer.Ask, what: offer.Choice) {
 }
 
 fn view_as(mut a: state.App, m: state.Mode) {
+    a.web = None
     a.mode = m
     a.set()
     a.set_tail()
@@ -709,6 +726,7 @@ fn command(mut a: state.App, id: Str) {
         "close-tab" => a.close_tab(a.tab),
         "tab-before" => a.turn_tab(-1),
         "tab-after" => a.turn_tab(1),
+        "graph" => a.see_web(a.web.is_none(), false),
         "outline" => { a.outline = !a.outline },
         "fold" => if let Some(l) = a.heading_here() { a.fold_at(l) },
         "fold-all" => a.fold_all(true),
@@ -1028,6 +1046,29 @@ test "parts by hand, folding and the outline" {
     assert_eq(t.state.from, 8)
     assert(t.menu("Fold All"))
     assert(t.menu("Unfold All"))
+}
+
+test "the graph" {
+    let mut t = opened()
+    assert(t.menu("Graph"))
+    assert(t.hear("The graph", ui.Sized(800.0, 600.0)))
+    let w = t.state.web ?? panic("none")
+    assert_eq(w.dots.map(|d| d.path), ["a.md", "work/b.md"])
+    let near = |x: Float, y: Float| w.at(x, y, 800.0, 600.0) == Some(web.Visit("work/b.md"))
+    let mut at = (0.0, 0.0)
+    for x in 0..<160 { for y in 12..<120 { if near(x.to_float() * 5.0, y.to_float() * 5.0) { at = (x.to_float() * 5.0, y.to_float() * 5.0) } } }
+    let held = ui.held(false, false, false)
+    // drawn along it moves, and a press goes to the note
+    assert(t.hear("The graph", ui.Down(at.0, at.1, 1, held)))
+    assert(t.hear("The graph", ui.Moved(at.0 + 30.0, at.1)))
+    assert(t.hear("The graph", ui.Up(at.0 + 30.0, at.1)))
+    assert_eq((t.state.open, t.state.web.map(|w| w.x)), (Some("a.md"), Some(30.0)))
+    assert(t.hear("The graph", ui.Down(at.0 + 30.0, at.1, 1, held)))
+    assert(t.hear("The graph", ui.Up(at.0 + 30.0, at.1)))
+    assert_eq((t.state.open, t.state.web.is_none()), (Some("work/b.md"), true))
+    assert(t.menu("Graph"))
+    assert(t.hear("The graph", ui.Pressed("Escape", held)))
+    assert(t.state.web.is_none())
 }
 
 test "a board and a table of notes" {

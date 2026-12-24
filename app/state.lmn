@@ -13,6 +13,7 @@ use app/parts
 use app/props
 use app/shelf
 use app/vault
+use app/web
 use md/blocks
 use page/fonts
 use page/form
@@ -135,6 +136,8 @@ pub struct App {
     folds: Map[Str, List[parts.Fold]],
     // of a note that shows others as a table or a board, what is seen of it
     pub reach: shelf.Reach,
+    // the notes and their links, while they are seen in place of the open one
+    pub web: Option[web.Web],
     // the clock on the wall
     pub now: Int[ms],
     // a note that began with a template, whose title it has once it is named: its
@@ -210,6 +213,7 @@ pub fn launch(v: vault.Vault, f: fonts.Fonts) -> App {
         learned: None,
         folds: map(),
         reach: shelf.still(),
+        web: None,
         now: 0ms,
         began: None,
         recent: [],
@@ -677,6 +681,7 @@ fn go(mut self: App, p: Str) {
         self.open = Some(p)
         self.stale = true
         self.reach = shelf.still()
+        self.web = None
         // where the text of a heading starts, past its signs
         let s = self.text()
         let from = badge.text_at(s)
@@ -714,6 +719,7 @@ pub fn reveal(mut self: App, dir: Str) {
 }
 
 pub fn visit(mut self: App, p: Str) {
+    self.web = None
     if let Some(had) = self.open && had != p {
         self.back.push(had)
         self.forward = []
@@ -758,7 +764,7 @@ pub fn follow_link(mut self: App, name: Str, heading: Str) {
 
 // What the open note shows of others, when it is seen as a page.
 pub fn shelf(self: App) -> Option[shelf.Plan] {
-    if self.mode != Paged && self.mode != Reading { return None }
+    if self.web.is_some() || (self.mode != Paged && self.mode != Reading) { return None }
     shelf.plan(self.vault, self.open?)
 }
 
@@ -973,6 +979,59 @@ fn shelf_key(mut self: App, plan: shelf.Plan, key: Str, held: ui.Held) {
         },
         _ => {},
     }
+}
+
+// ---------- the graph ----------
+
+// Shows all notes and their links, or those near the open one, or no more.
+pub fn see_web(mut self: App, on: Bool, near: Bool) {
+    if !on || self.vault.notes.is_empty() {
+        self.web = None
+        return
+    }
+    let mut w = web.web(self.vault, self.open ?? "", near && self.open.is_some())
+    w.fit(self.width, self.height)
+    self.web = Some(w)
+}
+
+pub fn web_hears(mut self: App, what: ui.Input) {
+    let Some(had) = self.web else { return }
+    let mut w = had
+    match what {
+        ui.Sized(_, _) => w.fit(self.width, self.height),
+        ui.Wheel(dx, dy) => { (w.x, w.y) = (w.x - dx, w.y - dy) },
+        ui.Down(x, y, _, _) => { (w.held, w.went) = (Some((x, y)), false) },
+        ui.Moved(x, y) => if let Some((a, b)) = w.held {
+            // a hand is never quite still
+            if w.went || (x - a).abs() + (y - b).abs() > 4.0 { (w.x, w.y, w.held, w.went) = (w.x + x - a, w.y + y - b, Some((x, y)), true) }
+        },
+        ui.Up(x, y) => {
+            let still = w.held.is_some() && !w.went
+            w.held = None
+            if still {
+                match w.at(x, y, self.width, self.height) {
+                    Some(web.Visit(p)) => { return self.visit(p) },
+                    Some(web.Near(near)) => { return self.see_web(true, near) },
+                    Some(web.Zoom(by)) => w.larger(by),
+                    Some(web.Close) => { return self.see_web(false, false) },
+                    None => {},
+                }
+            }
+        },
+        ui.Pressed(key, _) => match key {
+            "Escape" => { return self.see_web(false, false) },
+            "+" | "=" => w.larger(1.25),
+            "-" => w.larger(0.8),
+            "0" => w.fit(self.width, self.height),
+            "Left" => { w.x = w.x + 40.0 },
+            "Right" => { w.x = w.x - 40.0 },
+            "Up" => { w.y = w.y + 40.0 },
+            "Down" => { w.y = w.y - 40.0 },
+            _ => {},
+        },
+        _ => {},
+    }
+    self.web = Some(w)
 }
 
 // ---------- tabs ----------
