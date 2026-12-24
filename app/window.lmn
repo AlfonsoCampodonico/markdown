@@ -513,7 +513,8 @@ pub fn view(a: state.App) -> ui.Node[Msg] {
         ui.Row([ui.Grow(body)] + if a.outline { [outline(a)] } else { [] })
     } else { body }
     let undo = if a.gone.is_some() { [ui.Button("Undo", Do("restore"))] } else { [] }
-    let main = if a.told == "" { body } else { ui.Column([ui.Grow(body), ui.Row([ui.Grow(ui.Label(a.told))] + undo + [ui.IconButton(ui.Cross, "Dismiss", Do("ok"))])]) }
+    // in a column without the message too, for the same reason
+    let main = ui.Column([ui.Grow(body)] + if a.told == "" { [] } else { [ui.Row([ui.Grow(ui.Label(a.told))] + undo + [ui.IconButton(ui.Cross, "Dismiss", Do("ok"))])] })
     let all = rows(a)
     let side = ui.Sidebar(places(a), index_of(all, a.open), |i| Pick(i), ui.Searched(a.search, "Search ⌘K", |s| Search(s), ui.Searching(a.sought, ui.PlaceMenu(|i| own_menu(a, i), main))))
     let named = match a.naming {

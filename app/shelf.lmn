@@ -397,7 +397,7 @@ fn writes(mut self: Painter, r: Reach, path: Str, key: Str, x: Float, y: Float, 
     let Some(c) = r.cell else { return false }
     if c.path != path || c.key != key { return false }
     self.out.shapes.push(ui.Fill(marks.rounded_box(x - 6.0, y - 14.0, width + 8.0, 28.0, 5.0), ui.Sheer(ui.Accent, 0.12)))
-    self.out.edit = Some({ ui.edit(x - 2.0, y - 11.0, width, 22.0, c.text, c.from, c.to) with takes: ["Enter", "Escape", "Tab", "Up", "Down"] })
+    self.out.edit = Some({ ui.edit(x - 2.0, y - 11.0, width, 22.0, c.text, c.from, c.to) with coded: true, takes: ["Enter", "Escape", "Tab", "Up", "Down"] })
     true
 }
 
