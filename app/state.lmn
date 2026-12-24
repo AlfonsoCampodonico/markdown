@@ -4,11 +4,16 @@
 // app/disk.lmn, and what waits for the person or the clipboard in `tasks`.
 use app/album
 use app/badge
+use app/daily
 use app/desk
 use app/disk
 use app/edit
 use app/offer
+use app/parts
+use app/props
+use app/shelf
 use app/vault
+use app/web
 use md/blocks
 use page/fonts
 use page/form
@@ -72,6 +77,17 @@ pub struct Place {
     pub note: Str,
 }
 
+// A tab of the window that is not seen now: its note, where it was in it, and
+// the notes before and after it.
+pub struct Tab {
+    pub note: Str,
+    from: Int,
+    to: Int,
+    scroll: Float,
+    back: List[Str],
+    forward: List[Str],
+}
+
 pub struct App {
     pub vault: vault.Vault,
     pub open: Option[Str],
@@ -97,7 +113,7 @@ pub struct App {
     pub words: Int,
     // how the text looks when it is written on its page, and what for
     pub form: form.Form,
-    formed: Option[(Str, Int, Int, Float, Map[Str, ui.Photo])],
+    formed: Option[(Str, Int, Int, Float, Map[Str, ui.Photo], List[(Int, Int, Int)])],
     // the pictures that were asked for, by the folder of their note and what it
     // calls them: each once it was read, and which file that was
     album: Map[Str, (Option[ui.Photo], Str)],
@@ -105,6 +121,28 @@ pub struct App {
     stale: Bool,
     pub back: List[Str],
     pub forward: List[Str],
+    // the tabs, none while there is one, and which of them is seen, whose own
+    // is as it was when it was left
+    pub tabs: List[Tab],
+    pub tab: Int,
+    // the headings of the note, and the parts it is made of, as they are seen
+    pub outline: Bool,
+    pub heads: List[parts.Title],
+    pub pieces: List[parts.Part],
+    // the lines of those that are folded
+    pub shut: List[Int],
+    learned: Option[(Str, List[parts.Fold])],
+    // the folded headings of each note
+    folds: Map[Str, List[parts.Fold]],
+    // of a note that shows others as a table or a board, what is seen of it
+    pub reach: shelf.Reach,
+    // the notes and their links, while they are seen in place of the open one
+    pub web: Option[web.Web],
+    // the clock on the wall
+    pub now: Int[ms],
+    // a note that began with a template, whose title it has once it is named: its
+    // path, the template, and what it said then
+    began: Option[(Str, Str, Str)],
     // the notes that were open last, in the order they came
     pub recent: List[Str],
     // those that are always at the top of the sidebar
@@ -166,6 +204,18 @@ pub fn launch(v: vault.Vault, f: fonts.Fonts) -> App {
         stale: true,
         back: [],
         forward: [],
+        tabs: [],
+        tab: 0,
+        outline: false,
+        heads: [],
+        pieces: [],
+        shut: [],
+        learned: None,
+        folds: map(),
+        reach: shelf.still(),
+        web: None,
+        now: 0ms,
+        began: None,
         recent: [],
         favorites: [],
         linked: [],
@@ -218,6 +268,17 @@ pub fn begin(mut self: App, s: desk.Start) {
     self.recent = seen.recent.map(|p| self.inner(p)).filter(|p| self.vault.find(p).is_some())
     self.favorites = seen.favorites.map(|p| self.inner(p)).filter(|p| self.vault.find(p).is_some())
     if let Some(p) = self.open { self.note_recent(p) }
+    self.outline = seen.outline
+    for f in seen.folds {
+        let p = self.inner(f[0])
+        if self.vault.find(p).is_some() { self.folds[p] = (self.folds.get(p) ?? []) + [parts.Fold { words: f[1], nth: f[2].parse_int() ?? 0 }] }
+    }
+    // those whose notes are still there
+    let tabs = seen.tabs.map(|p| self.inner(p)).with_index().filter(|t| self.vault.find(t.1).is_some())
+    if tabs.len() > 1 && self.open == seen.tabs.get(seen.tab).map(|p| self.inner(p)) {
+        self.tabs = tabs.map(|t| fresh(t.1))
+        self.tab = tabs.count(|t| t.0 < seen.tab)
+    }
 }
 
 // A path as the whole disk has it, and back.
@@ -238,7 +299,7 @@ fn inner(self: App, p: Str) -> Str {
 }
 
 pub fn seen(self: App) -> desk.Seen {
-    desk.Seen { open: self.open.map(|p| self.whole(p)) ?? "", recent: self.recent.map(|p| self.whole(p)), favorites: self.favorites.map(|p| self.whole(p)) + self.rest.0, shown: (self.shown.entries().filter(|e| e.1).map(|e| self.whole(e.0)) + self.rest.1).sort(), folded: self.homes.filter(|h| self.folded.contains(h.name)).map(|h| h.path), view: mode_name(self.mode), size: self.size }
+    desk.Seen { open: self.open.map(|p| self.whole(p)) ?? "", recent: self.recent.map(|p| self.whole(p)), favorites: self.favorites.map(|p| self.whole(p)) + self.rest.0, shown: (self.shown.entries().filter(|e| e.1).map(|e| self.whole(e.0)) + self.rest.1).sort(), folded: self.homes.filter(|h| self.folded.contains(h.name)).map(|h| h.path), view: mode_name(self.mode), size: self.size, outline: self.outline, tabs: self.tabs.with_index().map(|t| self.whole(if t.0 == self.tab { self.open ?? "" } else { t.1.note })), tab: self.tab, folds: self.folds.entries().flat_map(|e| e.1.map(|f| [self.whole(e.0), f.words, "{f.nth}"])).take(200) }
 }
 
 // ---------- the open folders ----------
@@ -295,6 +356,8 @@ pub fn leave(mut self: App, path: Str) {
     self.recent = self.recent.filter(stay)
     self.back = self.back.filter(stay)
     self.forward = self.forward.filter(stay)
+    self.folds = self.folds.filter(|p, _| stay(p))
+    self.keep_tabs(stay)
     self.wrote = self.wrote.filter(|p, _| stay(p))
     self.heard = self.heard.filter(|p, _| stay(p))
     if self.gone.map(|g| gone(g.path)) == Some(true) { self.gone = None }
@@ -466,14 +529,107 @@ pub fn hold(mut self: App, from: Int, to: Int) {
 
 // Has the text look as it is now, when it is written on its page.
 pub fn shape(mut self: App) {
-    if self.mode != Paged { return }
     let text = self.text()
-    let photos = self.photos()
-    let of = Some((text, self.from, self.to, self.size, photos))
-    if self.formed == of { return }
+    let some = self.open.flat_map(|p| self.folds.get(p)) ?? []
+    let same = self.learned == Some((text, some))
+    let paged = self.mode == Paged
+    let photos = if paged { self.photos() } else { map() }
+    let of = Some((text, self.from, self.to, self.size, photos, self.hidden()))
+    if same && (!paged || self.formed == of) { return }
     let doc = blocks.parse(text)
-    self.form = form.form(layout.Paper { fonts: self.fonts, size: self.size, refs: doc.refs, photos }, doc, text, self.from, self.to, self.page_width())
+    if !same {
+        self.heads = parts.titles(doc, text.split("\n").len())
+        self.shut = parts.hidden(text, self.heads, parts.lines_of(text, self.heads, some)).map(|h| h.0)
+        self.pieces = parts.parts(doc, text, self.shut)
+        self.learned = Some((text, some))
+    }
+    if !paged { return }
+    self.form = form.form(layout.Paper { fonts: self.fonts, size: self.size, refs: doc.refs, photos }, doc, text, self.from, self.to, self.page_width(), self.hidden())
     self.formed = of
+}
+
+// ---------- headings ----------
+
+// What is unseen of the open note: parts.hidden.
+fn hidden(self: App) -> List[(Int, Int, Int)] {
+    let some = self.open.flat_map(|p| self.folds.get(p)) ?? []
+    if some.is_empty() { return [] }
+    let s = self.text()
+    let all = parts.titles_of(s)
+    parts.hidden(s, all, parts.lines_of(s, all, some))
+}
+
+// Folds the heading on a line, or shows again what is under it.
+pub fn fold_at(mut self: App, line: Int) {
+    let Some(p) = self.open else { return }
+    let s = self.text()
+    let all = parts.titles_of(s)
+    let Some(f) = parts.fold_of(s, all, line) else { return }
+    let some = self.folds.get(p) ?? []
+    self.folds[p] = if some.contains(f) { some.filter(|x| x != f) } else { some + [f] }
+    // the caret is not in what goes
+    if let Some((_, a, _)) = self.hidden().find(|h| h.0 == line && self.to > h.1 && self.from <= h.2) { (self.from, self.to) = (a, a) }
+}
+
+// The heading that the caret is under.
+pub fn heading_here(self: App) -> Option[Int] {
+    let line = line_of(self.text(), self.to)
+    self.heads.filter(|t| t.line <= line && parts.has_more(t)).last().map(|t| t.line)
+}
+
+pub fn fold_all(mut self: App, on: Bool) {
+    let Some(p) = self.open else { return }
+    self.folds[p] = []
+    if !on { return }
+    let s = self.text()
+    let all = parts.titles_of(s)
+    // a title over all of the note stays open
+    let whole = |t: parts.Title| t.level == 1 && all.count(|x| x.level == 1) == 1 && all.len() > 1
+    self.folds[p] = all.filter(|t| parts.has_more(t) && !whole(t)).flat_map(|t| parts.fold_of(s, all, t.line).map(|f| [f]) ?? [])
+    if let Some((_, a, _)) = self.hidden().find(|h| self.to > h.1 && self.to <= h.2) { (self.from, self.to) = (a, a) }
+}
+
+// Shows what the caret is in, when that is folded.
+fn uncover(mut self: App) {
+    let Some(p) = self.open else { return }
+    while let Some((line, _, _)) = self.hidden().find(|h| self.to > h.1 && self.to <= h.2) {
+        let s = self.text()
+        let Some(f) = parts.fold_of(s, parts.titles_of(s), line) else { return }
+        self.folds[p] = (self.folds.get(p) ?? []).filter(|x| x != f)
+    }
+}
+
+// Where the caret goes that the arrows brought in what is folded: past it, or
+// back to the heading.
+pub fn pass(self: App, d: edit.Draft) -> edit.Draft {
+    let all = self.hidden()
+    let Some((_, a, z)) = all.find(|h| (d.to > h.1 && d.to <= h.2) || (d.from > h.1 && d.from <= h.2)) else { return d }
+    if d.from == d.to {
+        let on = if self.to == a && d.to > a && z < d.text.len() { z + 1 } else { a }
+        return { d with from: on, to: on }
+    }
+    { d with from: if d.from > a && d.from <= z { a } else { d.from }, to: if d.to > a && d.to <= z { z } else { d.to } }
+}
+
+// Goes to a line of the note.
+pub fn jump(mut self: App, line: Int) {
+    if let Some(s) = self.page.at_line(line) { self.scroll_to(top() + s.y - 12.0) }
+    let at = parts.starts(self.text()).get(line) ?? 0
+    let own = self.text().slice(at, self.text().len())
+    let at = at + edit.text_from(own)
+    (self.from, self.to) = (at, at)
+    self.uncover()
+}
+
+// Moves what the caret is in past the part before it or after it, or the part
+// on a line before another.
+pub fn move_part(mut self: App, down: Bool) { self.write(parts.shift(self.draft(), self.seen_parts(), down)) }
+
+pub fn drop_part(mut self: App, from: Int, to: Int) { self.write(parts.drop(self.draft(), self.seen_parts(), from, to)) }
+
+fn seen_parts(self: App) -> List[parts.Part] {
+    let s = self.text()
+    parts.parts(blocks.parse(s), s, self.hidden().map(|h| h.0))
 }
 
 // Lays the note out again; what did not change in it is kept.
@@ -524,6 +680,8 @@ fn go(mut self: App, p: Str) {
     if self.open != Some(p) {
         self.open = Some(p)
         self.stale = true
+        self.reach = shelf.still()
+        self.web = None
         // where the text of a heading starts, past its signs
         let s = self.text()
         let from = badge.text_at(s)
@@ -561,6 +719,7 @@ pub fn reveal(mut self: App, dir: Str) {
 }
 
 pub fn visit(mut self: App, p: Str) {
+    self.web = None
     if let Some(had) = self.open && had != p {
         self.back.push(had)
         self.forward = []
@@ -597,11 +756,352 @@ pub fn follow_link(mut self: App, name: Str, heading: Str) {
         }
     }
     if heading != "" && let Some(line) = vault.heading(self.text(), heading) {
-        if let Some(s) = self.page.at_line(line) { self.scroll_to(top() + s.y - 12.0) }
-        let mut at = 0
-        for l in self.text().split("\n").take(line) { at = at + l.len() + 1 }
-        (self.from, self.to) = (at, at)
+        self.jump(line)
     }
+}
+
+// ---------- tables and boards of notes ----------
+
+// What the open note shows of others, when it is seen as a page.
+pub fn shelf(self: App) -> Option[shelf.Plan] {
+    if self.web.is_some() || (self.mode != Paged && self.mode != Reading) { return None }
+    shelf.plan(self.vault, self.open?)
+}
+
+pub fn shelf_seen(self: App, plan: shelf.Plan) -> shelf.Sight { shelf.sight(self.vault, self.open ?? "", plan, self.reach, self.fonts, self.width, self.height) }
+
+// Has it look further, no further than there is something.
+pub fn reach_to(mut self: App, x: Float, y: Float) {
+    let Some(plan) = self.shelf() else { return }
+    let all = self.shelf_seen(plan)
+    let within = |n: Float, most: Float| if n > most && most > 0.0 { most } else if n < 0.0 || most <= 0.0 { 0.0 } else { n }
+    (self.reach.x, self.reach.y) = (within(x, all.width - self.width), within(y, all.height - self.height))
+}
+
+// Makes a note that shows those of its folder, and asks for its name.
+pub fn begin_shelf(mut self: App, kind: Str) {
+    self.look_for("")
+    let p = self.vault.free(self.place(), badge.titled(kind))
+    // the columns that a board begins with, while no note says any
+    let plan = "---\nview: {kind}\n---\n"
+    let there = self.vault.notes.any(|n| vault.folder(n.path).starts_with(vault.folder(p)) && badge.property(n.text, "status") != "")
+    if !self.make(p, if kind == "board" && !there { "---\nview: board\ngroup: status\ncolumns: [To do, Doing, Done]\n---\n" } else { plan }) { return }
+    self.naming = Some((p, vault.title(p)))
+}
+
+// Writes a property of a note; "" leaves its name alone.
+pub fn put_property(mut self: App, p: Str, key: Str, value: Str) {
+    let Some(had) = self.vault.text_of(p) else { return }
+    let old = badge.fields(had).find(|f| f.0.to_lower() == key.to_lower())
+    if old.is_none() && value.trim() == "" { return }
+    let (name, was) = old ?? (key, "")
+    if old.is_some() && badge.property(had, key) == value.trim() { return }
+    let now = badge.with_property(had, name, shelf.quoted(value, was))
+    if self.open == Some(p) {
+        self.write(edit.Draft { text: now, from: edit.follow(had, now, self.from), to: edit.follow(had, now, self.to) })
+    } else {
+        self.save(p, now)
+    }
+}
+
+// One of the open note's own, or with "" none.
+fn plan_as(mut self: App, key: Str, value: Str) {
+    let had = self.text()
+    let now = if value == "" { badge.with_field(had, key, "") } else { badge.with_property(had, key, value) }
+    if now != had { self.write(edit.Draft { text: now, from: edit.follow(had, now, self.from), to: edit.follow(had, now, self.to) }) }
+}
+
+fn write_cell(mut self: App, p: Str, key: Str) {
+    let s = if key == "" { vault.title(p) } else { badge.property(self.vault.text_of(p) ?? "", key) }
+    self.reach.cell = Some(shelf.Cell { path: p, key, text: s, from: 0, to: s.len(), typed: false, at: -1 })
+}
+
+// Keeps what was written in a cell.
+fn end_cell(mut self: App) {
+    let Some(c) = self.reach.cell else { return }
+    self.reach.cell = None
+    if c.key != "" { return self.put_property(c.path, c.key, c.text) }
+    let name = c.text.trim()
+    if name == "" || name == vault.title(c.path) { return }
+    if name.contains("/") {
+        self.told = "A name can’t have a / in it here."
+        return
+    }
+    let _ = self.move(c.path, vault.within(vault.folder(c.path), "{name}.md"))
+}
+
+// What a press on it does.
+pub fn stir(mut self: App, plan: shelf.Plan, does: Option[shelf.Does], x: Float, y: Float) {
+    let p = self.open ?? ""
+    // what is open closes with a press beside it, which does nothing else
+    let on = match does {
+        Some(shelf.Pick(_)) => true,
+        Some(shelf.List(_)) => self.reach.list != "",
+        _ => false,
+    }
+    if !on && self.reach.list != "" {
+        if does != Some(shelf.Hold) { self.reach.list = "" }
+        return
+    }
+    if !on { self.end_cell() }
+    match does {
+        Some(shelf.Visit(q)) => self.visit(q),
+        Some(shelf.Take(q)) => { self.reach.hand = Some(shelf.Hand { path: q, x, y, to_x: x, to_y: y }) },
+        Some(shelf.Write(q, key)) => self.write_cell(q, key),
+        Some(shelf.Flip(q, key)) => self.put_property(q, key, if badge.property(self.vault.text_of(q) ?? "", key) == "true" { "false" } else { "true" }),
+        Some(shelf.Sort(key)) => self.sort_by(plan, key),
+        Some(shelf.View(kind)) => {
+            self.plan_as("view", kind)
+            (self.reach.x, self.reach.y) = (0.0, 0.0)
+        },
+        Some(shelf.List(id)) => {
+            self.reach.list = if self.reach.list == id { "" } else { id }
+        },
+        Some(shelf.New(column)) => self.one_more(plan, column),
+        Some(shelf.Pick(s)) => match self.reach.list {
+            "" => self.pick(s),
+            "group" => {
+                // its columns are of the other
+                self.plan_as("columns", "")
+                self.plan_as("group", s)
+                self.reach.list = ""
+            },
+            "show" => {
+                let now = if plan.show.contains(s) { plan.show.filter(|k| k != s) } else { plan.show + [s] }
+                self.plan_as("show", "[{now.join(", ")}]")
+            },
+            "sort" => {
+                self.sort_by(plan, s)
+                self.reach.list = ""
+            },
+            _ => {
+                self.plan_as("filter", if s == "All notes" { "" } else { s })
+                self.reach.list = ""
+            },
+        },
+        Some(shelf.Hold) | None => {},
+    }
+    let _ = p
+}
+
+// By this, then from its last, then by the names again.
+fn sort_by(mut self: App, plan: shelf.Plan, key: Str) {
+    let same = key.to_lower() == plan.sort.to_lower() || (key == "Name" && plan.sort == "")
+    let to = if !same { key } else if !plan.back { "{key} desc" } else { "" }
+    self.plan_as("sort", if to == "Name" { "" } else { to })
+}
+
+// Has one of what is offered in the cell that is written, or takes it out of
+// several.
+fn pick(mut self: App, s: Str) {
+    let Some(c) = self.reach.cell else { return }
+    let had = badge.fields(self.vault.text_of(c.path) ?? "").find(|f| f.0.to_lower() == c.key.to_lower())?.1 ?? ""
+    self.reach.cell = None
+    if !had.starts_with("\n") && !had.starts_with("[") || had.starts_with("[[") { return self.put_property(c.path, c.key, s) }
+    let all = badge.each(had)
+    self.put_property(c.path, c.key, if all.contains(s) { all.filter(|x| x != s) } else { all + [s] }.join(", "))
+}
+
+// Makes a note in the folder, in this column, and asks for its name where it
+// stands.
+fn one_more(mut self: App, plan: shelf.Plan, column: Str) {
+    let p = self.vault.free(plan.dir, "Untitled")
+    if self.refused(p) { return }
+    self.make_dirs(plan.dir)
+    // one that would not be seen is made to be
+    let mut text = if column == "" { "" } else { "---\n{plan.by}: {shelf.quoted(column, "")}\n---\n" }
+    if let Some((key, what, false)) = plan.filter && what != "" && !badge.has(text, key) { text = badge.with_property(text, key, shelf.quoted(what, "")) }
+    self.save(p, text)
+    self.write_cell(p, "")
+    // in sight of it
+    let all = shelf.sight(self.vault, self.open ?? "", plan, { self.reach with y: 0.0 }, self.fonts, self.width, 1_000_000.0)
+    if let Some(e) = all.edit && (e.y - self.reach.y < 130.0 || e.y - self.reach.y > self.height - 60.0) { self.reach_to(self.reach.x, e.y - self.height * 0.5) }
+}
+
+// What the canvas hears while it shows one.
+pub fn shelf_hears(mut self: App, plan: shelf.Plan, what: ui.Input) {
+    match what {
+        ui.Wheel(dx, dy) => self.reach_to(self.reach.x + dx, self.reach.y + dy),
+        ui.Down(x, y, _, _) => self.stir(plan, self.shelf_seen(plan).at(x, y), x, y),
+        ui.Moved(x, y) => if let Some(h) = self.reach.hand {
+            self.reach.hand = Some({ h with to_x: x, to_y: y })
+            // further, at the window's sides
+            if shelf.is_moving(h) {
+                let by = if x < 24.0 { -14.0 } else if x > self.width - 24.0 { 14.0 } else { 0.0 }
+                if by != 0.0 { self.reach_to(self.reach.x + by, self.reach.y) }
+            }
+        },
+        ui.Up(x, _) => if let Some(h) = self.reach.hand {
+            let to = self.shelf_seen(plan).column_at(x)
+            self.reach.hand = None
+            if !shelf.is_moving(h) { return self.visit(h.path) }
+            if let Some(column) = to { self.put_property(h.path, plan.by, column) }
+        },
+        ui.Edited(s, from, to) => if let Some(c) = self.reach.cell {
+            self.reach.cell = Some({ c with text: s, from, to, typed: c.typed || s != c.text, at: if s != c.text { -1 } else { c.at } })
+        },
+        ui.Pressed(key, held) => self.shelf_key(plan, key, held),
+        _ => {},
+    }
+}
+
+fn shelf_key(mut self: App, plan: shelf.Plan, key: Str, held: ui.Held) {
+    let Some(c) = self.reach.cell else {
+        match key {
+            "Escape" => { (self.reach.list, self.reach.hand) = ("", None) },
+            "Down" => self.reach_to(self.reach.x, self.reach.y + 40.0),
+            "Up" => self.reach_to(self.reach.x, self.reach.y - 40.0),
+            "Right" => self.reach_to(self.reach.x + 40.0, self.reach.y),
+            "Left" => self.reach_to(self.reach.x - 40.0, self.reach.y),
+            "PageDown" | " " => self.reach_to(self.reach.x, self.reach.y + self.height * 0.8),
+            "PageUp" => self.reach_to(self.reach.x, self.reach.y - self.height * 0.8),
+            "Home" => self.reach_to(0.0, 0.0),
+            "End" => self.reach_to(self.reach.x, 1_000_000_000.0),
+            _ => {},
+        }
+        return
+    }
+    let all = shelf.choices(shelf.items(self.vault, self.open ?? "", plan), c)
+    match key {
+        "Escape" => { self.reach.cell = None },
+        "Down" => { self.reach.cell = Some({ c with at: (c.at + 1).min(all.len() - 1) }) },
+        "Up" => { self.reach.cell = Some({ c with at: (c.at - 1).max(-1) }) },
+        "Enter" => match all.get(c.at) {
+            Some(s) if c.at >= 0 => self.pick(s),
+            _ => self.end_cell(),
+        },
+        "Tab" => {
+            // the next one of the line; a name may be another by then
+            let keys = [""] + plan.show
+            let next = (keys.with_index().find(|k| k.1 == c.key)?.0 ?? 0) + (if held.shift { -1 } else { 1 })
+            let to = if c.key == "" && c.text.trim() != "" { vault.within(vault.folder(c.path), "{c.text.trim()}.md") } else { c.path }
+            self.end_cell()
+            let p = if self.vault.find(to).is_some() { to } else { c.path }
+            if !plan.board && next >= 0 && next < keys.len() && self.vault.find(p).is_some() { self.write_cell(p, keys[next]) }
+        },
+        _ => {},
+    }
+}
+
+// ---------- the graph ----------
+
+// Shows all notes and their links, or those near the open one, or no more.
+pub fn see_web(mut self: App, on: Bool, near: Bool) {
+    if !on || self.vault.notes.is_empty() {
+        self.web = None
+        return
+    }
+    let mut w = web.web(self.vault, self.open ?? "", near && self.open.is_some())
+    w.fit(self.width, self.height)
+    self.web = Some(w)
+}
+
+pub fn web_hears(mut self: App, what: ui.Input) {
+    let Some(had) = self.web else { return }
+    let mut w = had
+    match what {
+        ui.Sized(_, _) => w.fit(self.width, self.height),
+        ui.Wheel(dx, dy) => { (w.x, w.y) = (w.x - dx, w.y - dy) },
+        ui.Down(x, y, _, _) => { (w.held, w.went) = (Some((x, y)), false) },
+        ui.Moved(x, y) => if let Some((a, b)) = w.held {
+            // a hand is never quite still
+            if w.went || (x - a).abs() + (y - b).abs() > 4.0 { (w.x, w.y, w.held, w.went) = (w.x + x - a, w.y + y - b, Some((x, y)), true) }
+        },
+        ui.Up(x, y) => {
+            let still = w.held.is_some() && !w.went
+            w.held = None
+            if still {
+                match w.at(x, y, self.width, self.height) {
+                    Some(web.Visit(p)) => { return self.visit(p) },
+                    Some(web.Near(near)) => { return self.see_web(true, near) },
+                    Some(web.Zoom(by)) => w.larger(by),
+                    Some(web.Close) => { return self.see_web(false, false) },
+                    None => {},
+                }
+            }
+        },
+        ui.Pressed(key, _) => match key {
+            "Escape" => { return self.see_web(false, false) },
+            "+" | "=" => w.larger(1.25),
+            "-" => w.larger(0.8),
+            "0" => w.fit(self.width, self.height),
+            "Left" => { w.x = w.x + 40.0 },
+            "Right" => { w.x = w.x - 40.0 },
+            "Up" => { w.y = w.y + 40.0 },
+            "Down" => { w.y = w.y - 40.0 },
+            _ => {},
+        },
+        _ => {},
+    }
+    self.web = Some(w)
+}
+
+// ---------- tabs ----------
+
+fn fresh(p: Str) -> Tab { Tab { note: p, from: -1, to: -1, scroll: 0.0, back: [], forward: [] } }
+
+// The tab that is seen, as it is now.
+fn this_tab(self: App) -> Tab { Tab { note: self.open ?? "", from: self.from, to: self.to, scroll: self.scroll, back: self.back, forward: self.forward } }
+
+// The notes in the tabs, as they are now.
+pub fn tabbed(self: App) -> List[Str] {
+    self.tabs.with_index().map(|t| if t.0 == self.tab { self.open ?? "" } else { t.1.note })
+}
+
+fn take_tab(mut self: App, i: Int) {
+    let Some(t) = self.tabs.get(i) else { return }
+    self.tab = i
+    (self.back, self.forward) = (t.back, t.forward)
+    if self.vault.find(t.note).is_some() {
+        self.go(t.note)
+        if t.from >= 0 {
+            let most = self.text().len()
+            (self.from, self.to) = (t.from.min(most), t.to.min(most))
+            self.scroll_to(t.scroll)
+        }
+    }
+}
+
+pub fn to_tab(mut self: App, i: Int) {
+    if i == self.tab || self.tabs.get(i).is_none() { return }
+    self.tabs[self.tab] = self.this_tab()
+    self.take_tab(i)
+}
+
+// The tab before this one or after it, around the end.
+pub fn turn_tab(mut self: App, by: Int) {
+    let n = self.tabs.len()
+    if n > 1 { self.to_tab((self.tab + by + n) % n) }
+}
+
+// Has a note in a tab of its own, after this one: another, or the same.
+pub fn new_tab(mut self: App, p: Str) {
+    if self.open.is_none() { return self.visit(p) }
+    let here = self.this_tab()
+    let had = if self.tabs.is_empty() { [here] } else { self.tabs }
+    let at = if self.tabs.is_empty() { 0 } else { self.tab }
+    self.tabs = had.take(at) + [here, fresh(p)] + had.skip(at + 1)
+    self.take_tab(at + 1)
+}
+
+pub fn close_tab(mut self: App, i: Int) {
+    if self.tabs.get(i).is_none() { return }
+    self.tabs[self.tab] = self.this_tab()
+    let seen = i == self.tab
+    self.tabs = self.tabs.with_index().filter(|t| t.0 != i).map(|t| t.1)
+    if i < self.tab { self.tab = self.tab - 1 }
+    // the one after it takes its place, or the last
+    if seen { self.take_tab(self.tab.min(self.tabs.len() - 1)) }
+    if self.tabs.len() < 2 { (self.tabs, self.tab) = ([], 0) }
+}
+
+// Closes those whose notes don't stay; the one that is seen finds another.
+fn keep_tabs(mut self: App, stay: fn(Str) -> Bool) {
+    if self.tabs.is_empty() { return }
+    let kept = self.tabs.with_index().filter(|t| t.0 == self.tab || stay(t.1.note))
+    self.tab = kept.count(|t| t.0 < self.tab)
+    self.tabs = kept.map(|t| { t.1 with back: t.1.back.filter(stay), forward: t.1.forward.filter(stay) })
+    if self.tabs.len() < 2 { (self.tabs, self.tab) = ([], 0) }
 }
 
 pub fn look_for(mut self: App, s: Str) {
@@ -611,7 +1111,14 @@ pub fn look_for(mut self: App, s: Str) {
 
 // ---------- changes ----------
 
+// Finds the folded headings of a note again in another text of it.
+fn refold(mut self: App, p: Str, now: Str) {
+    let some = self.folds.get(p) ?? []
+    if !some.is_empty() { self.folds[p] = parts.refold(self.vault.text_of(p) ?? "", now, some) }
+}
+
 fn save(mut self: App, p: Str, text: Str) {
+    self.refold(p, text)
     self.vault.put(p, text)
     let n = self.wrote.get(p) ?? 0 + 1
     self.wrote[p] = n
@@ -627,6 +1134,7 @@ pub fn write(mut self: App, d: edit.Draft) {
         self.save(p, d.text)
         self.words = vault.count_words(d.text)
         self.set()
+        self.uncover()
     }
     if !same || moved { self.follow() }
 }
@@ -640,7 +1148,7 @@ pub fn asked(self: App) -> Option[offer.Ask] {
 
 pub fn offers(self: App) -> List[offer.Offer] {
     match self.asked() {
-        Some(q) => offer.offers(q, self.vault, self.recent, self.open),
+        Some(q) => offer.offers(q, self.vault, self.recent, self.open, daily.templates(self.vault).filter(|p| self.open != Some(p))),
         None => [],
     }
 }
@@ -654,7 +1162,7 @@ pub fn answer(mut self: App, q: offer.Ask, made: Str, caret: Int) {
 
 pub fn toggle(mut self: App, line: Int) {
     let Some(p) = self.open else { return }
-    self.save(p, edit.tick(self.text(), line))
+    self.save(p, props.flip(self.text(), line) ?? edit.tick(self.text(), line))
     self.set()
 }
 
@@ -746,6 +1254,8 @@ pub fn move(mut self: App, from: Str, to: Str) -> Bool {
         self.save(to, self.vault.text_of(to) ?? "")
     }
     self.shown = map(self.shown.entries().map(|e| (moved(e.0), e.1)))
+    self.tabs = self.tabs.map(|t| { t with note: moved(t.note), back: t.back.map(moved), forward: t.forward.map(moved) })
+    self.folds = map(self.folds.entries().map(|e| (moved(e.0), e.1)))
     self.back = self.back.map(moved)
     self.forward = self.forward.map(moved)
     self.recent = self.recent.map(moved)
@@ -775,6 +1285,7 @@ pub fn discard(mut self: App, p: Str) {
     self.recent = self.recent.filter(|q| !gone(q))
     self.vault.notes = self.vault.notes.filter(|n| !gone(n.path))
     self.vault.folders = self.vault.folders.filter(|f| !gone(f))
+    self.keep_tabs(|q| !gone(q))
     self.orders.push(disk.Discard(p))
     self.told = "“{if vault.is_note(p) { vault.title(p) } else { p }}” is in the trash."
     self.found = self.vault.search(self.search)
@@ -817,7 +1328,19 @@ pub fn named(mut self: App, name: Option[Str]) {
     if s == "" { return }
     let bare = if s.starts_with("/") { self.vault.placed(p, s.slice(1, s.len())) } else if s.contains("/") { self.vault.placed(p, s) } else { vault.within(vault.folder(p), s) }
     let to = if vault.is_note(p) && !vault.is_note(bare) { "{bare}.md" } else { bare }
-    if self.move(p, to) { self.reveal(vault.folder(to)) } else { self.naming = Some((p, s)) }
+    if !self.move(p, to) {
+        self.naming = Some((p, s))
+        return
+    }
+    self.reveal(vault.folder(to))
+    // what the template says of the title is of this one, while nothing else is
+    // written in the note
+    if let Some((had, template, s)) = self.began && had == p && self.open == Some(to) && self.text() == s {
+        let (s, at) = daily.fill(self.vault.text_of(template) ?? "", vault.title(to), self.now)
+        let at = at ?? self.from.min(s.len())
+        self.write(edit.Draft { text: s, from: at, to: at })
+    }
+    self.began = None
 }
 
 // The folder new notes go in: when none is chosen, the open note's, or the
@@ -828,10 +1351,64 @@ pub fn place(self: App) -> Str {
 }
 
 // Makes a note or a folder in the folder that is open, and asks for its name.
-pub fn begin_note(mut self: App) {
+pub fn begin_note(mut self: App) { self.begin_with("") }
+
+// The same with what a template says, or "" for none.
+pub fn begin_with(mut self: App, template: Str) {
     self.look_for("")
-    let p = self.vault.free(self.place(), "Untitled")
-    if self.make(p, "") { self.naming = Some((p, vault.title(p))) }
+    // not among the templates themselves
+    let dir = self.place()
+    let dir = if template != "" && vault.within(dir, "").starts_with(vault.folder(template) + "/") { self.vault.root(dir) } else { dir }
+    let p = self.vault.free(dir, "Untitled")
+    let (s, at) = daily.fill(self.vault.text_of(template) ?? "", vault.title(p), self.now)
+    if !self.make(p, s) { return }
+    if let Some(i) = at { (self.from, self.to) = (i, i) }
+    if template != "" { self.began = Some((p, template, s)) }
+    self.naming = Some((p, vault.title(p)))
+}
+
+// Which open folder something new is for.
+fn home(self: App) -> Str {
+    if let Some(p) = self.open { self.vault.root(p) } else { self.vault.roots.first() ?? "" }
+}
+
+// Goes to the note of today, which is made when there is none, with what a
+// template called Daily says.
+pub fn today(mut self: App) {
+    let p = vault.within(daily.days(self.vault, self.home()), "{daily.name(self.now)}.md")
+    if self.vault.find(p).is_some() { return self.visit(p) }
+    let own = daily.templates(self.vault).filter(|t| ["daily", "daily note", "journal"].contains(vault.title(t).to_lower()))
+    let from = own.find(|t| self.vault.root(t) == self.vault.root(p)) ?? (own.first() ?? "")
+    let (s, at) = daily.fill(self.vault.text_of(from) ?? "", vault.title(p), self.now)
+    if !self.make(p, s) { return }
+    let at = at ?? s.len()
+    (self.from, self.to) = (at, at)
+}
+
+// The day of the open note, and the note of the day before or after it.
+pub fn day_beside(self: App, later: Bool) -> Option[Str] {
+    let p = self.open?
+    daily.beside(self.vault, vault.folder(p), daily.day(vault.title(p))?, later)
+}
+
+// Makes a template, and asks for its name.
+pub fn begin_template(mut self: App) {
+    self.look_for("")
+    let p = self.vault.free(daily.made_in(self.vault, self.home()), "New Template")
+    if self.make(p, "# \{\{title\}\}\n\n\{\{date\}\}\n\n\{\{cursor\}\}\n") { self.naming = Some((p, vault.title(p))) }
+}
+
+// Has what a template says where `q` was asked.
+pub fn put_template(mut self: App, q: offer.Ask, p: Str) {
+    let (made, at) = daily.fill(self.vault.text_of(p) ?? "", vault.title(self.open ?? ""), self.now)
+    let (_, own) = daily.parted("", made)
+    // it may be in what goes to the front matter
+    let caret = at.map(|i| (i - (made.len() - own.len())).max(0)) ?? own.len()
+    let before = offer.apart(self.text(), q)
+    self.answer(q, before + own, before.len() + caret)
+    let had = self.text()
+    let (now, _) = daily.parted(had, made)
+    if now != had { self.write(edit.Draft { text: now, from: self.from + now.len() - had.len(), to: self.to + now.len() - had.len() }) }
 }
 
 pub fn begin_folder(mut self: App) {
@@ -872,8 +1449,10 @@ pub fn hear(mut self: App, root: Str, all: List[disk.Change], folders: List[Str]
             let had = self.text()
             (self.from, self.to) = (edit.follow(had, now, self.from), edit.follow(had, now, self.to))
         }
+        self.refold(c.path, now)
         self.vault.put(c.path, now)
     }
+    self.keep_tabs(|p| self.vault.find(p).is_some())
     self.vault.folders = if root == "" { folders } else {
         (self.vault.folders.filter(|f| vault.split(f).0 != root) + [root] + folders.map(|f| vault.within(root, f))).sort()
     }
@@ -894,10 +1473,84 @@ fn some() -> App {
     a
 }
 
+test "folding, and the caret beside it" {
+    let mut a = some()
+    a.mode = Paged
+    a.visit("b.md")
+    // `# B`, a box, `## Part` and text
+    let s = a.text()
+    a.fold_at(4)
+    assert_eq(a.hidden(), [(4, 22, 27)])
+    a.shape()
+    assert_eq(a.pieces.map(|p| (p.line, p.end)), [(0, 1), (2, 3), (4, 6)])
+    // the arrows pass it, and stop at the end of the note
+    (a.from, a.to) = (22, 22)
+    assert_eq(a.pass(edit.Draft { text: s, from: 23, to: 23 }).to, 22)
+    // what is typed in it shows it
+    a.write(edit.Draft { text: s + "!", from: 28, to: 28 })
+    assert_eq(a.hidden(), [])
+    a.fold_all(true)
+    assert_eq(a.hidden().map(|h| h.0), [4])
+    assert_eq(a.to, 22)
+    a.move_part(false)
+    assert_eq((a.text(), a.hidden().map(|h| h.0)), ("# B\n\n## Part\ntext!\n\n- [ ] do", [2]))
+    assert_eq(a.seen().folds, [["b.md", "## Part", "0"]])
+    a.follow_link("b", "part")
+    a.jump(3)
+    assert_eq((a.hidden(), a.from), ([], 13))
+}
+
+test "today, and templates" {
+    let mut a = some()
+    a.now = 1_767_323_220_000ms
+    a.vault.put("Templates/Daily.md", "# \{\{date:dddd\}\}\n\n- \{\{cursor\}\}\n")
+    a.vault.put("Templates/Plan.md", "---\nstatus: Todo\n---\n\n# \{\{title\}\}\n")
+    a.today()
+    assert_eq((a.open, a.text(), a.from), (Some("Daily/2026-01-02.md"), "# Friday\n\n- \n", 12))
+    a.now = a.now + 86_400_000ms
+    a.today()
+    assert_eq((a.day_beside(false), a.day_beside(true)), (Some("Daily/2026-01-02.md"), None))
+    a.begin_with("Templates/Plan.md")
+    a.named(Some("Trip"))
+    assert_eq((a.open, a.text()), (Some("Daily/Trip.md"), "---\nstatus: Todo\n---\n\n# Trip\n"))
+    a.visit("a.md")
+    a.write(edit.Draft { text: "/pl", from: 3, to: 3 })
+    a.typing = true
+    let q = a.asked() ?? panic("nothing")
+    assert_eq(a.offers().map(|o| o.name), ["Plan"])
+    a.put_template(q, "Templates/Plan.md")
+    assert_eq((a.text(), a.from), ("---\nstatus: Todo\n---\n\n# a\n", 26))
+}
+
+test "tabs" {
+    let mut a = some()
+    a.visit("b.md")
+    a.new_tab("d/c.md")
+    assert_eq((a.tabbed(), a.tab, a.back), (["b.md", "d/c.md"], 1, []))
+    (a.from, a.to) = (2, 2)
+    a.to_tab(0)
+    assert_eq((a.open, a.back), (Some("b.md"), ["a.md"]))
+    a.turn(true)
+    a.turn_tab(1)
+    assert_eq((a.open, a.from, a.tabbed()), (Some("d/c.md"), 2, ["a.md", "d/c.md"]))
+    a.new_tab("b.md")
+    assert(a.move("d", "e"))
+    assert_eq(a.tabbed(), ["a.md", "e/c.md", "b.md"])
+    // as it was the next time
+    let mut b = some()
+    b.vault = a.vault
+    b.begin(desk.Start { homes: [desk.Home { name: "n", path: "/n", shared: false }], folders: [], shared: [], seen: Some(a.seen()) })
+    assert_eq((b.tabbed(), b.tab), (["a.md", "e/c.md", "b.md"], 2))
+    a.discard("e/c.md")
+    assert_eq((a.tabbed(), a.tab), (["a.md", "b.md"], 1))
+    a.close_tab(1)
+    assert_eq((a.open, a.tabbed(), a.seen().tabs), (Some("a.md"), [], []))
+}
+
 test "links, back and forward" {
     let mut a = some()
     a.follow_link("b", "part")
-    assert_eq((a.open, a.from), (Some("b.md"), 15))
+    assert_eq((a.open, a.from), (Some("b.md"), 18))
     assert_eq(a.tail.slabs.len(), 3)
     a.turn(true)
     assert_eq(a.open, Some("a.md"))

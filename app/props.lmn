@@ -1,0 +1,229 @@
+// Writing the properties of a note on its page: the front matter, of which only
+// the names and what they are is seen.
+//
+// A line of it has its name in a column, and the caret in what follows. Where
+// the caret is in the name, that is written too.
+use app/badge
+use app/edit
+
+// A line that is seen, in bytes: where it starts, where its name ends, or its
+// start for one that goes on from the line before, where what it is starts, and
+// its end.
+struct Spot {
+    a: Int,
+    name: Int,
+    from: Int,
+    z: Int,
+}
+
+// Those of a front matter, and where the text after it starts.
+fn spots(s: Str) -> (List[Spot], Int) {
+    let end = badge.text_at(s)
+    if end == 0 { return ([], 0) }
+    let mut out: List[Spot] = []
+    let mut at = 4
+    // whether what goes on is of a line that is not seen
+    let mut unseen = false
+    for l in s.slice(4, end).split("\n") {
+        if l == "---" || l == "..." { break }
+        let z = at + l.len()
+        if let Some((name, from)) = named(l) {
+            unseen = !is_seen(l.slice(0, name))
+            if !unseen { out.push(Spot { a: at, name: at + name, from: at + from, z }) }
+        } else if !unseen {
+            out.push(Spot { a: at, name: at, from: at, z })
+        }
+        at = z + 1
+    }
+    (out, end)
+}
+
+pub fn is_seen(name: Str) -> Bool { name != "icon" && name != "color" }
+
+// Where the name on a line ends, and where what it is starts.
+pub fn named(l: Str) -> Option[(Int, Int)] {
+    if [" ", "-", "#", "\t"].contains(l.slice(0, 1)) { return None }
+    let i = l.index_of(":")?
+    let mut n = i + 1
+    while l.slice(n, n + 1) == " " { n = n + 1 }
+    Some((i, n))
+}
+
+fn at(d: edit.Draft, i: Int) -> edit.Draft { { d with from: i, to: i } }
+
+// Where the caret goes that the arrows or a press brought in what is not seen.
+pub fn pass(had: edit.Draft, d: edit.Draft) -> edit.Draft {
+    let (all, end) = spots(d.text)
+    let i = d.to
+    if d.from != i || i >= end { return d }
+    if all.is_empty() { return at(d, end) }
+    if all.any(|p| (i >= p.from && i <= p.z) || (had.to >= p.a && had.from <= p.name && p.name > p.a && had.to <= p.name && i >= p.a && i <= p.name)) { return d }
+    let first = all[0].from
+    if let Some(p) = all.find(|p| i >= p.a && i < p.from) {
+        // back from where what it is starts
+        if had.to == p.from && had.from == had.to && i < had.to { return at(d, all.filter(|q| q.z < p.a).last()?.z ?? p.from) }
+        return at(d, p.from)
+    }
+    if had.to > i { at(d, all.filter(|p| p.z < i).last()?.z ?? first) } else { at(d, all.find(|p| p.a > i)?.from ?? end) }
+}
+
+// What was just written, finished as `edit.typed_on_page` does it for the text;
+// None where it is not in the properties.
+pub fn typed(had: edit.Draft, d: edit.Draft) -> Option[edit.Draft] {
+    if d.from != d.to || had.from != had.to { return None }
+    let (all, end) = spots(had.text)
+    let (s, i) = (had.text, had.to)
+    if end == 0 || i > end { return None }
+    let more = d.text.len() - s.len()
+    if more == -1 && d.to == i - 1 && d.text.slice(0, d.to) == s.slice(0, d.to) {
+        // the text does not run into them
+        if i == end {
+            return Some(match all.last() {
+                Some(p) if s.slice(end - 1, end) == "\n" => at(had, p.z),
+                _ => had,
+            })
+        }
+        let p = all.find(|p| p.from == i && p.name > p.a)?
+        if p.z > i { return Some({ had with from: p.a, to: p.name }) }
+        return Some(without(had, p, all))
+    }
+    let p = all.find(|p| i >= p.a && i <= p.z)?
+    if p.name == p.a || more < 1 || d.to != i + more { return None }
+    let key = d.text.slice(i, d.to)
+    if key == "\n" {
+        if i <= p.name { return Some(spaced(had, p)) }
+        return Some(match all.find(|q| q.a > p.z) {
+            Some(q) => at(had, q.z),
+            None => below(had),
+        })
+    }
+    if key == "\t" {
+        return Some(match all.find(|q| q.a > p.z) {
+            Some(q) => at(had, q.z),
+            None => had,
+        })
+    }
+    // `a:b` is no property
+    if i == p.from && p.from == p.name + 1 { return Some(edit.Draft { text: s.slice(0, i) + " " + key + s.slice(i, s.len()), from: i + 1 + key.len(), to: i + 1 + key.len() }) }
+    None
+}
+
+// The caret where what a name is starts, with the space before that.
+fn spaced(d: edit.Draft, p: Spot) -> edit.Draft {
+    if p.from > p.name + 1 { return at(d, p.z) }
+    edit.Draft { text: d.text.slice(0, p.from) + " " + d.text.slice(p.from, d.text.len()), from: p.z + 1, to: p.z + 1 }
+}
+
+// The caret in the text under the properties.
+fn below(d: edit.Draft) -> edit.Draft {
+    let end = badge.text_at(d.text)
+    if end < d.text.len() { return at(d, end) }
+    let s = d.text + (if d.text.ends_with("\n\n") { "" } else if d.text.ends_with("\n") { "\n" } else { "\n\n" })
+    edit.Draft { text: s, from: s.len(), to: s.len() }
+}
+
+fn without(d: edit.Draft, p: Spot, all: List[Spot]) -> edit.Draft {
+    let s = d.text.slice(0, p.a) + d.text.slice(p.z + 1, d.text.len())
+    // and none without one in it
+    if s.starts_with("---\n---") {
+        let s = s.slice(badge.text_at(s), s.len())
+        return edit.Draft { text: s, from: 0, to: 0 }
+    }
+    let i = all.filter(|q| q.z < p.a).last()?.z ?? (spots(s).0.first()?.from ?? badge.text_at(s))
+    edit.Draft { text: s, from: i, to: i }
+}
+
+// One more property, whose name is still to be written: it is selected.
+pub fn more(d: edit.Draft) -> edit.Draft {
+    let mut name = "property"
+    let mut n = 2
+    while badge.has(d.text, name) { (name, n) = ("property {n}", n + 1) }
+    let s = badge.with_property(d.text, name, " ")
+    // a space that what it is comes after
+    let i = (s.index_of("\n{name}:") ?? 0) + 1
+    let e = i + name.len()
+    let rest = s.slice(e + 1, s.len())
+    let skip = rest.index_of("\n") ?? 0
+    edit.Draft { text: s.slice(0, e) + ": " + rest.slice(skip, rest.len()), from: i, to: e }
+}
+
+// Ticks a property that is true or false, on a line of the note.
+pub fn flip(s: Str, line: Int) -> Option[Str] {
+    let mut lines = s.split("\n")
+    let l = lines.get(line)?
+    let start = lines.take(line).fold(0, |n, l| n + l.len() + 1)
+    if start == 0 || start >= badge.text_at(s) { return None }
+    let (_, from) = named(l)?
+    let now = match l.slice(from, l.len()).trim() {
+        "true" => "false",
+        "false" => "true",
+        _ => { return None },
+    }
+    lines[line] = l.slice(0, from) + now
+    Some(lines.join("\n"))
+}
+
+// What is being written at the caret: where it starts, and the property it is
+// of, or "" for a name.
+pub fn written(s: Str, i: Int) -> Option[(Int, Str)] {
+    let (all, end) = spots(s)
+    if i >= end { return None }
+    let p = all.find(|p| i >= p.a && i <= p.z && p.name > p.a)?
+    if i == p.name { return Some((p.a, "")) }
+    if i < p.from || i != p.z { return None }
+    let own = s.slice(p.from, i)
+    let mut at = p.from
+    // one of a few
+    if own.starts_with("[") {
+        at = p.from + (own.last_index_of(",") ?? 0) + 1
+        while s.slice(at, at + 1) == " " && at < i { at = at + 1 }
+    }
+    Some((at, s.slice(p.a, p.name)))
+}
+
+// Whether the caret is in the properties at all.
+pub fn is_in(s: Str, i: Int) -> Bool { i < badge.text_at(s) }
+
+fn key(s: Str, k: Str) -> Str {
+    let had = edit.marked(s)
+    let (from, text) = if k == "<" { (had.to - 1, "") } else { (had.to, k) }
+    let i = from + text.len()
+    let now = edit.Draft { text: had.text.slice(0, from) + text + had.text.slice(had.to, had.text.len()), from: i, to: i }
+    edit.shown(typed(had, now) ?? now)
+}
+
+test "keys in the properties" {
+    assert_eq(key("---\na: 1|\nb: 2\n---\n\nt", "\n"), "---\na: 1\nb: 2|\n---\n\nt")
+    assert_eq(key("---\na: 1\nb: 2|\n---\n\nt", "\n"), "---\na: 1\nb: 2\n---\n\n|t")
+    assert_eq(key("---\nb: 2|\n---", "\n"), "---\nb: 2\n---\n\n|")
+    assert_eq(key("---\nab|:\n---\n", "\n"), "---\nab: |\n---\n")
+    assert_eq(key("---\na:|\n---\n", "x"), "---\na: x|\n---\n")
+    // taking one away, its name when it is something, and nothing of them from
+    // the text
+    assert_eq(key("---\na: 1\nb: |\n---\n\nt", "<"), "---\na: 1|\n---\n\nt")
+    assert_eq(key("---\nb: |\n---\n\nt", "<"), "|t")
+    assert_eq(key("---\nb: |2\n---\n\nt", "<"), "---\n|b|: 2\n---\n\nt")
+    assert_eq(key("---\nb: 2\n---\n\n|t", "<"), "---\nb: 2|\n---\n\nt")
+    assert_eq(key("---\nb: 2|\n---\n\nt", "<"), "---\nb: |\n---\n\nt")
+}
+
+test "the caret past what is not seen" {
+    let s = "---\na: 1\nicon: x\nb: 2\n---\n\nt"
+    let go = |from: Int, to: Int| {
+        let d = pass(edit.Draft { text: s, from, to: from }, edit.Draft { text: s, from: to, to })
+        d.to
+    }
+    // right from `1`, left from `2`, up and down
+    assert_eq((go(8, 9), go(20, 19), go(27, 26), go(21, 22)), (20, 8, 21, 27))
+    assert_eq((go(7, 6), go(27, 0), go(27, 4), go(27, 21)), (7, 7, 7, 21))
+    assert_eq(pass(edit.Draft { text: "---\nicon: x\n---\nt", from: 16, to: 16 }, edit.Draft { text: "---\nicon: x\n---\nt", from: 15, to: 15 }).to, 16)
+}
+
+test "one more, one to tick, and what is written" {
+    assert_eq(edit.shown(more(edit.marked("t|"))), "---\n|property|: \n---\n\nt")
+    assert_eq(edit.shown(more(edit.marked("---\nproperty: x\n---\nt|"))), "---\nproperty: x\n|property 2|: \n---\nt")
+    assert_eq((flip("---\ndone: false\n---\n", 1), flip("a\ndone: false", 1)), (Some("---\ndone: true\n---\n"), None))
+    let at = |s: Str| written(edit.marked(s).text, edit.marked(s).to)
+    assert_eq((at("---\nstatus: To|\n---\n"), at("---\nst|:\n---\n"), at("---\ntags: [a, b|\n---\n")), (Some((12, "status")), Some((4, "")), Some((14, "tags"))))
+    assert_eq((at("---\na: 1\n---\nx|"), at("x|")), (None, None))
+}

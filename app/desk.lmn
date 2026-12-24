@@ -16,7 +16,17 @@ pub struct Seen {
     // whoever had not chosen, and is left out
     pub view: Str,
     pub size: Float,
+    // whether the headings are beside the page
+    pub outline: Bool,
+    // the notes in the window's tabs, when there are several, and which is seen
+    pub tabs: List[Str],
+    pub tab: Int,
+    // the folded headings: each a note, what the heading's line says, and how
+    // many before it say the same
+    pub folds: List[List[Str]],
 }
+
+pub fn nothing_seen() -> Seen { Seen { open: "", recent: [], favorites: [], shown: [], folded: [], view: "", size: 0.0, outline: false, tabs: [], tab: 0, folds: [] } }
 
 // A folder that is open.
 pub struct Home {
@@ -66,7 +76,8 @@ pub fn start(s: Str) -> Start {
     let seen = match v.get("seen") {
         Some(json.Obj(f)) => {
             let o = json.Obj(f)
-            Some(Seen { open: str(o.get("open")), recent: all(o.get("recent")), favorites: all(o.get("favorites")), shown: all(o.get("shown")), folded: all(o.get("folded")), view: str(o.get("view")), size: o.get("size").flat_map(|x| x.as_num()) ?? 0.0 })
+            let folds = (o.get("folds").flat_map(|x| x.as_list()) ?? []).map(|f| all(Some(f))).filter(|f| f.len() == 3)
+            Some(Seen { open: str(o.get("open")), recent: all(o.get("recent")), favorites: all(o.get("favorites")), shown: all(o.get("shown")), folded: all(o.get("folded")), view: str(o.get("view")), size: o.get("size").flat_map(|x| x.as_num()) ?? 0.0, outline: o.get("outline") == Some(json.Bool(true)), tabs: all(o.get("tabs")), tab: (o.get("tab").flat_map(|x| x.as_num()) ?? 0.0).to_int(), folds })
         },
         _ => None,
     }
@@ -122,7 +133,7 @@ test "which folders open, and their names" {
 }
 
 test "what is kept comes back" {
-    let seen = Seen { open: "a \"b\".md", recent: ["a.md"], favorites: ["b.md"], shown: ["d"], folded: ["/n/y"], view: "both", size: 14.0 }
+    let seen = Seen { open: "a \"b\".md", recent: ["a.md"], favorites: ["b.md"], shown: ["d"], folded: ["/n/y"], view: "both", size: 14.0, outline: true, tabs: ["a.md", "b.md"], tab: 1, folds: [["a.md", "# A", "0"]] }
     let said = line(Keep(seen))
     assert(said.starts_with("keep \{") && !said.contains("\n"))
     let s = start("\{\"open\":[\{\"name\":\"x\",\"path\":\"/n/x\",\"shared\":true\}],\"folders\":[\"/n/x\",\"/n/y\",3],\"seen\":{said.slice(5, said.len())}\}")

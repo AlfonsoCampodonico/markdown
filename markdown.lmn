@@ -21,7 +21,7 @@ use page/fonts
 use time
 use ui
 
-fn version() -> Str { "0.5.0" }
+fn version() -> Str { "0.6.0" }
 
 // The app's own font, for notes and for code.
 fn letters() -> List[Bytes] {
@@ -190,6 +190,10 @@ fn main(root: Root) -> Result[(), IoError] {
     let hello = vault.within(start.homes[0].name, "Welcome.md")
     if first.vault.find(hello).is_some() { first.visit(hello) }
     (first.back, first.recent) = ([], first.open.map(|p| [p]) ?? [])
+    // for the notes of days
+    let zone = time.local_zone(clock) ?? time.utc()
+    let wall = || time.from_parts(time.parts_in(clock.now_ms(), zone))
+    first.now = wall()
     first.begin(start)
     first.look()
     first.shape()
@@ -236,6 +240,7 @@ fn main(root: Root) -> Result[(), IoError] {
             for t in first.tasks { send(t) }
             first.tasks = []
             let step = |mut a: state.App, m: window.Msg| {
+                a.now = wall()
                 window.step(mut a, m)
                 for t in a.tasks { send(t) }
                 a.tasks = []

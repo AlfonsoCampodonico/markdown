@@ -50,7 +50,7 @@ pub fn places(note: Str, url: Str) -> List[Str] {
     let bare = if own.starts_with("/") { own.slice(1, own.len()) } else { own }
     let name = path.base(own)
     let all = [vault.within(dir, bare), bare, vault.within(dir, "attachments/{name}"), "attachments/{name}"].map(|p| path.clean(p))
-    (if own.starts_with("/") { all.skip(1) } else { all }).filter(|p| !p.starts_with("..") && !p.starts_with("/")).distinct()
+    if own.starts_with("/") { all.skip(1) } else { all }.filter(|p| !p.starts_with("..") && !p.starts_with("/")).distinct()
 }
 
 // A name for the file of a new one, which a link can say as it is.

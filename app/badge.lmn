@@ -29,7 +29,9 @@ fn front(s: Str) -> Option[(List[Str], Int)] {
             None => s.len(),
         }
         let l = s.slice(at, end)
-        if l == "---" || l == "..." { return Some((out, if end < s.len() { end + 1 } else { end })) }
+        if l == "---" || l == "..." {
+            return Some((out, if end < s.len() { end + 1 } else { end }))
+        }
         out.push(l)
         at = end + 1
     }
@@ -52,11 +54,79 @@ pub fn field(s: Str, key: Str) -> Str {
     ""
 }
 
+// Its properties as they are written, by their names. One of several lines has
+// them all.
+pub fn fields(s: Str) -> List[(Str, Str)] {
+    let Some((lines, _)) = front(s) else { return [] }
+    let mut out: List[(Str, Str)] = []
+    for l in lines {
+        if let Some(i) = l.index_of(":") && l.slice(0, 1) != " " && l.slice(0, 1) != "-" && l.slice(0, 1) != "#" {
+            out.push((l.slice(0, i).trim(), l.slice(i + 1, l.len()).trim()))
+        } else if let Some((key, had)) = out.pop() {
+            out.push((key, "{had}\n{l}"))
+        }
+    }
+    out
+}
+
+// What a property is without the quotes around it.
+pub fn bare(value: Str) -> Str {
+    let v = value.trim()
+    for q in ["\"", "'"] {
+        if v.len() > 1 && v.starts_with(q) && v.ends_with(q) { return v.slice(1, v.len() - 1) }
+    }
+    v
+}
+
+// Each of what a property is: `[a, b]`, or a line for each after `-`.
+pub fn each(value: Str) -> List[Str] {
+    let v = value.trim()
+    let all = if v.starts_with("[") && !v.starts_with("[[") && v.ends_with("]") {
+        v.slice(1, v.len() - 1).split(",")
+    } else if value.starts_with("\n") || v.starts_with("- ") {
+        v.split("\n").map(|l| if l.trim().starts_with("-") { l.trim().slice(1, l.trim().len()) } else { l })
+    } else {
+        [v]
+    }
+    all.map(bare).filter(|s| s != "")
+}
+
+// What the first property with this name is, as it is read.
+pub fn property(s: Str, key: Str) -> Str {
+    let own = fields(s).find(|f| f.0.to_lower() == key.to_lower())?.1 ?? ""
+    each(own).join(", ")
+}
+
+pub fn has(s: Str, key: Str) -> Bool { fields(s).any(|f| f.0.to_lower() == key.to_lower()) }
+
+// The text with another property, whatever it is, in place of the one there is
+// or after the rest.
+pub fn with_property(s: Str, key: Str, value: Str) -> Str {
+    let line = if value == "" || value.starts_with("\n") { "{key}:{value}" } else { "{key}: {value}" }
+    let Some((lines, at)) = front(s) else { return "---\n{line}\n---\n\n{s}" }
+    let mut out: List[Str] = []
+    let mut put = false
+    // in the lines of the one that goes
+    let mut old = false
+    for l in lines {
+        if old && [" ", "-", "\t"].contains(l.slice(0, 1)) { continue }
+        old = l.to_lower().starts_with("{key.to_lower()}:")
+        if !old { out.push(l) } else if !put {
+            out.push(line)
+            put = true
+        }
+    }
+    if !put { out.push(line) }
+    "---\n{out.join("\n")}\n---\n{s.slice(at, s.len())}"
+}
+
 // The text with another icon or colour, or with "" none.
 pub fn with_field(s: Str, key: Str, value: Str) -> Str {
     let own = if value == "" { [] } else { ["{key}: {value}"] }
     let (lines, at) = front(s) ?? ([], -1)
-    if at < 0 { return if value == "" { s } else { "---\n{own[0]}\n---\n\n{s}" } }
+    if at < 0 {
+        return if value == "" { s } else { "---\n{own[0]}\n---\n\n{s}" }
+    }
     let mut out: List[Str] = []
     let mut put = false
     for l in lines {
@@ -73,11 +143,26 @@ pub fn with_field(s: Str, key: Str, value: Str) -> Str {
 // A note's line in the sidebar.
 pub fn place(title: Str, s: Str) -> ui.Place {
     let of = |name: Str| icons().find(|i| i.0 == name)
-    let line = ui.Place(of(field(s, "icon"))?.1 ?? ui.Document, title)
+    // notes that show others have their own
+    let usual = match field(s, "view") {
+        "table" => ui.Table,
+        "board" => ui.Columns,
+        _ => ui.Document,
+    }
+    let line = ui.Place(of(field(s, "icon"))?.1 ?? usual, title)
     match colors().find(|c| c.0 == field(s, "color")) {
         Some((_, ink)) => ui.Inked(ink, line),
         None => line,
     }
+}
+
+test "any property" {
+    let s = "---\ntags:\n  - a\n  - b\nDue: x\n---\nt"
+    assert_eq(fields(s), [("tags", "\n  - a\n  - b"), ("Due", "x")])
+    assert_eq((property(s, "Tags"), property(s, "x"), each("[\"a b\", c]"), each("'[[x]]'")), ("a, b", "", ["a b", "c"], ["[[x]]"]))
+    assert_eq(with_property(s, "due", "y"), "---\ntags:\n  - a\n  - b\ndue: y\n---\nt")
+    assert_eq(with_property("---\n# mine\na:\n- x\nb: 1\n---\n", "a", "y"), "---\n# mine\na: y\nb: 1\n---\n")
+    assert_eq(with_property("t", "done", ""), "---\ndone:\n---\n\nt")
 }
 
 test "an icon in the front matter" {

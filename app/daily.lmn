@@ -1,0 +1,164 @@
+// Notes for a day, and templates: notes whose text others begin with.
+//
+//     {{title}}  {{date}}  {{time}}  {{date:dddd D MMMM YYYY}}  {{cursor}}
+//
+// Times here are as the clock on the wall has them, in milliseconds.
+use app/badge
+use app/vault
+use list
+use time
+
+// The folders they are in, in each open folder: what one is called that may be
+// there already, the first when it is made.
+fn day_folders() -> List[Str] { ["Daily", "Daily Notes", "Journal"] }
+
+fn template_folders() -> List[Str] { ["Templates", "Template", "_templates"] }
+
+fn folder(v: vault.Vault, root: Str, names: List[Str]) -> Str {
+    for name in names {
+        let p = vault.within(root, name).to_lower()
+        if let Some(f) = v.folders.find(|f| f.to_lower() == p) { return f }
+    }
+    vault.within(root, names[0])
+}
+
+pub fn days(v: vault.Vault, root: Str) -> Str { folder(v, root, day_folders()) }
+
+pub fn made_in(v: vault.Vault, root: Str) -> Str { folder(v, root, template_folders()) }
+
+fn roots(v: vault.Vault) -> List[Str] {
+    if v.roots.is_empty() { [""] } else { v.roots }
+}
+
+// Every template there is, by its path.
+pub fn templates(v: vault.Vault) -> List[Str] {
+    let all = roots(v).map(|r| made_in(v, r) + "/")
+    v.notes.filter(|n| all.any(|d| n.path.starts_with(d))).map(|n| n.path)
+}
+
+pub fn is_template(v: vault.Vault, p: Str) -> Bool { templates(v).contains(p) }
+
+// The name of a day's note, and the day a name is of.
+pub fn name(now: Int[ms]) -> Str { time.format(now, "%Y-%m-%d") }
+
+pub fn day(name: Str) -> Option[Int[ms]] {
+    if name.len() != 10 { return None }
+    time.parse_iso("{name}T00:00:00Z").ok()
+}
+
+// The days that have a note in this folder, the nearest of them before `at` or
+// after it.
+pub fn beside(v: vault.Vault, dir: Str, at: Int[ms], later: Bool) -> Option[Str] {
+    let all = v.notes.filter(|n| vault.folder(n.path) == dir).flat_map(|n| day(vault.title(n.path)).map(|d| [(d, n.path)]) ?? [])
+    if later { all.filter(|d| d.0 > at).min_by(|d| d.0)?.1 } else { all.filter(|d| d.0 < at).max_by(|d| d.0)?.1 }
+}
+
+// ---------- templates ----------
+
+// A moment as Obsidian's templates write one, such as `YYYY-MM-DD HH:mm`; what
+// is in `[` and `]` stays.
+fn dated(now: Int[ms], layout: Str) -> Str {
+    let p = time.parts(now)
+    let signs: List[(Str, Str)] = [
+        ("YYYY", "%Y"),
+        ("YY", "%y"),
+        ("MMMM", "%B"),
+        ("MMM", "%b"),
+        ("MM", "%m"),
+        ("M", "{p.month}"),
+        ("DD", "%d"),
+        ("D", "{p.day}"),
+        ("dddd", "%A"),
+        ("ddd", "%a"),
+        ("HH", "%H"),
+        ("H", "{p.hour}"),
+        ("hh", "%I"),
+        ("h", "{if p.hour % 12 == 0 { 12 } else { p.hour % 12 }}"),
+        ("mm", "%M"),
+        ("ss", "%S"),
+        ("A", "%p"),
+    ]
+    let mut out = ""
+    let mut i = 0
+    while i < layout.len() {
+        let rest = layout.slice(i, layout.len())
+        if rest.starts_with("[") && let Some(e) = rest.index_of("]") {
+            out = out + rest.slice(1, e).replace("%", "%%")
+            i = i + e + 1
+        } else if let Some((sign, what)) = signs.find(|s| rest.starts_with(s.0)) {
+            out = out + what
+            i = i + sign.len()
+        } else {
+            // a letter may be several bytes
+            let mut n = 1
+            while i + n < layout.len() && (layout.bytes()[i + n] >= 128 && layout.bytes()[i + n] < 192) { n = n + 1 }
+            out = out + layout.slice(i, i + n).replace("%", "%%")
+            i = i + n
+        }
+    }
+    time.format(now, out)
+}
+
+// A template's text for a note, and where the caret goes in it.
+pub fn fill(s: Str, title: Str, now: Int[ms]) -> (Str, Option[Int]) {
+    let mut out = ""
+    let mut caret: Option[Int] = None
+    let mut rest = s
+    while let Some(i) = rest.index_of("\{\{") {
+        out = out + rest.slice(0, i)
+        let Some(n) = rest.slice(i, rest.len()).index_of("\}\}") else {
+            rest = rest.slice(i, rest.len())
+            break
+        }
+        let own = rest.slice(i + 2, i + n)
+        let (key, how) = match own.index_of(":") {
+            Some(k) => (own.slice(0, k).trim().to_lower(), own.slice(k + 1, own.len()).trim()),
+            None => (own.trim().to_lower(), ""),
+        }
+        out = out + (match key {
+            "title" => title,
+            "date" => dated(now, if how == "" { "YYYY-MM-DD" } else { how }),
+            "time" => dated(now, if how == "" { "HH:mm" } else { how }),
+            "cursor" => {
+                caret = Some(out.len())
+                ""
+            },
+            _ => rest.slice(i, i + n + 2),
+        })
+        rest = rest.slice(i + n + 2, rest.len())
+    }
+    (out + rest, caret)
+}
+
+// A text with the properties of a template that it has none of yet, and the
+// template's text without them.
+pub fn parted(had: Str, made: Str) -> (Str, Str) {
+    let mut out = had
+    for (key, value) in badge.fields(made) {
+        if !badge.has(out, key) { out = badge.with_property(out, key, value) }
+    }
+    (out, made.slice(badge.text_at(made), made.len()))
+}
+
+test "what a template says" {
+    let now = time.date(2026, 3, 5) + time.hours(15) + time.minutes(7)
+    let s = "# \{\{title\}\}\n\{\{date\}\} \{\{ time \}\} \{\{date:dddd D MMMM YYYY, h:mm A [at 100%]\}\}\n- \{\{cursor\}\}\n\{\{other\}\} \{\{"
+    let (made, at) = fill(s, "Tea", now)
+    assert_eq(made, "# Tea\n2026-03-05 15:07 Thursday 5 March 2026, 3:07 PM at 100%\n- \n\{\{other\}\} \{\{")
+    assert_eq(at.map(|i| made.slice(0, i).ends_with("- ")), Some(true))
+}
+
+test "days and folders" {
+    let n = |p: Str| vault.Note { path: p, text: "" }
+    let v = vault.Vault { notes: ["journal/2026-01-02.md", "journal/2026-01-05.md", "journal/x.md", "Templates/a.md"].map(n), folders: ["Templates", "journal"], roots: [] }
+    assert_eq((days(v, ""), made_in(v, ""), templates(v)), ("journal", "Templates", ["Templates/a.md"]))
+    let at = day("2026-01-04") ?? panic("no day")
+    assert_eq((beside(v, "journal", at, true), beside(v, "journal", at, false)), (Some("journal/2026-01-05.md"), Some("journal/2026-01-02.md")))
+    assert_eq((day("2026-13-01"), name(at)), (None, "2026-01-04"))
+    assert_eq(days({ v with folders: [], roots: ["n"] }, "n"), "n/Daily")
+}
+
+test "a template's properties" {
+    let (had, rest) = parted("---\nstatus: Done\n---\n\nmine", "---\nstatus: Todo\ndue:\ntags: [a, b]\n---\n\ntext")
+    assert_eq((had, rest), ("---\nstatus: Done\ndue:\ntags: [a, b]\n---\n\nmine", "text"))
+}

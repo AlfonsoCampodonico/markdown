@@ -3,6 +3,8 @@
 // can't be written in place, such as a table, is a picture until then.
 //
 // The text stays as it is: this only says how it is shown (`ui.Page`).
+use app/badge
+use app/props
 use app/vault
 use md/blocks
 use md/math
@@ -340,7 +342,9 @@ fn gap(mut self: Maker, line: Int, tall: Float) {
 // Where each line starts, and one after the last.
 fn starts(b: List[Int]) -> List[Int] {
     let mut out = [0]
-    for (i, c) in b.with_index() { if c == 10 { out.push(i + 1) } }
+    for (i, c) in b.with_index() {
+        if c == 10 { out.push(i + 1) }
+    }
     out.push(b.len() + 1)
     out
 }
@@ -421,7 +425,9 @@ fn items(mut self: Maker, lines: List[(Int, Int, Int)], inset: Float, under: Pen
         }
         let Some(it) = self.item(a, z) else {
             if own == "" && edge.is_none() { self.gap(line, 0.5) }
-            if own == "" { if edge.is_some() { self.out.blocks.push(set(inset, 0.0)) } } else {
+            if own == "" {
+                if edge.is_some() { self.out.blocks.push(set(inset, 0.0)) }
+            } else {
                 let mut i = a
                 while i < z && self.b[i] == 32 { i = i + 1 }
                 if i == a { open = [] }
@@ -503,7 +509,83 @@ fn drawn(mut self: Maker, a: Int, z: Int, block: blocks.Block, ink: ui.Ink) {
     self.put(a, z, pen(), ui.Instead(picture, drop))
 }
 
-pub fn form(p: layout.Paper, doc: blocks.Doc, s: Str, from: Int, to: Int, width: Float) -> Form {
+// The properties a note starts with: a line for each, its name in a column and
+// what it is beside that.
+fn properties(mut self: Maker, lines: List[(Int, Int, Int)]) {
+    let size = self.p.size
+    let wide = |s: Str| self.p.fonts.width(s, size, marks.typed())
+    let inner = lines.skip(1).take(lines.len() - 2)
+    let mut column = size * 6.0
+    for (_, a, z) in inner {
+        if let Some((n, _)) = props.named(self.s.slice(a, z)) && props.is_seen(self.s.slice(a, a + n)) { column = marks.larger(column, wide(self.s.slice(a, a + n))) }
+    }
+    column = marks.smaller(column, size * 14.0) + size * 1.4
+    let (_, a, z) = lines[0]
+    // each goes with its line's end, so that it leaves no empty one
+    self.sign(a, z + 1, false, pen())
+    let mut unseen = false
+    for (line, a, z) in inner {
+        let l = self.s.slice(a, z)
+        let Some((n, from)) = props.named(l) else {
+            if unseen { self.sign(a, z + 1, false, pen()) } else {
+                self.out.blocks.push({ ui.block(a, z) with inset: column, before: size * 0.12, after: size * 0.12 })
+                self.inset = column
+                self.within(a, z, pen())
+            }
+            continue
+        }
+        unseen = !props.is_seen(l.slice(0, n))
+        if unseen {
+            self.sign(a, z + 1, false, pen())
+            continue
+        }
+        let (name, from) = (a + n, a + from)
+        if self.is_near(a, name) {
+            // the same column, as near as its letters let it be
+            self.plain(a, name, pen())
+            self.sign(name, from, true, pen())
+            self.out.blocks.push({ ui.block(a, z) with inset: 0.0, before: size * 0.12, after: size * 0.12 })
+        } else {
+            let shown = ui.Within(0.0, 0.0, column - size * 0.6, size * 1.4, [ui.Coded(0.0, size * 0.68, l.slice(0, n), size, false, false, ui.Beside, ui.Faint)])
+            // the space after it keeps it apart from a box to tick
+            self.sign(name + 1, from, false, pen())
+            self.lead(a, layout.Key(name))
+            self.put(a, name + 1, { pen() with leads: true }, ui.Instead(ui.picture(column, size * 1.4, [shown]), size * 0.34))
+            self.out.blocks.push({ ui.block(a, z) with inset: column, hang: column, before: size * 0.12, after: size * 0.12 })
+        }
+        self.inset = column
+        match self.s.slice(from, z).trim() {
+            "true" | "false" => {
+                self.lead(from, layout.Toggle(line))
+                self.put(from, z, { pen() with leads: true }, self.tickbox(self.s.slice(from, z).trim() == "true"))
+            },
+            // one of several, without the signs around them
+            own if own.starts_with("[") && !own.starts_with("[[") && own.ends_with("]") && self.b[z - 1] == 93 => {
+                let near = self.is_near(from, z)
+                self.sign(from, from + 1, near, pen())
+                self.within(from + 1, z - 1, pen())
+                self.sign(z - 1, z, near, pen())
+            },
+            _ => self.within(from, z, pen()),
+        }
+    }
+    self.inset = 0.0
+    let (_, a, z) = lines[lines.len() - 1]
+    self.sign(a - 1, z, false, pen())
+}
+
+// What stands for all that is under a folded heading.
+fn more(self: Maker) -> ui.Guise {
+    let size = self.p.size
+    let (w, h) = (size * 1.7, size * 1.05)
+    let x = size * 0.6
+    let dots = [0.5, 0.85, 1.2].map(|n| ui.Disc(x + size * n, h / 2.0, size * 0.08, ui.Plain))
+    ui.Instead(ui.picture(x + w, h, [ui.Fill(marks.rounded_box(x, 0.0, w, h, size * 0.3), layout.tint())] + dots), size * 0.2)
+}
+
+// `folded` has the line of each folded heading, and from which byte to which
+// what is under it is unseen.
+pub fn form(p: layout.Paper, doc: blocks.Doc, s: Str, from: Int, to: Int, width: Float, folded: List[(Int, Int, Int)]) -> Form {
     let b = s.bytes()
     let at = starts(b)
     let mut m = Maker { p, width, s, b, at, from, to, inset: 0.0, out: Form { looks: [], blocks: [], targets: [] } }
@@ -512,11 +594,13 @@ pub fn form(p: layout.Paper, doc: blocks.Doc, s: Str, from: Int, to: Int, width:
         let mut end = c.end
         while end > c.line + 1 && s.slice(at[end - 1], at[end] - 1).trim() == "" { end = end - 1 }
         let (a, z) = (at[c.line], at[end] - 1)
+        if folded.any(|f| a > f.1 && a <= f.2) { continue }
+        let shut = folded.find(|f| f.0 == c.line)
         let lines = (c.line..<end).map(|i| (i, at[i], at[i + 1] - 1))
         // the first empty line after it
         let next = doc.chunks.get(nth + 1)
         let apart = end < at.len() - 1 && s.slice(at[end], at[end + 1] - 1).trim() == ""
-        if apart && let Some(n) = next {
+        if apart && shut.is_none() && let Some(n) = next {
             m.gap(end, match (c.block, n.block) {
                 (blocks.Heading(_, _), _) => 0.3,
                 (blocks.Front(all), _) if layout.own_front(all).is_empty() => 0.1,
@@ -535,7 +619,13 @@ pub fn form(p: layout.Paper, doc: blocks.Doc, s: Str, from: Int, to: Int, width:
                 m.within(i, z, own)
                 // a line of `=` under it
                 for (_, a, z) in lines.skip(1) { m.sign(a, z, true, pen()) }
-                m.out.blocks.push({ ui.block(a, z) with before: if nth == 0 { 0.0 } else { p.size * (if n < 3 { 1.0 } else { 0.7 }) }, after: if apart { 0.0 } else { p.size * 0.35 } })
+                m.out.blocks.push({ ui.block(a, z) with before: if nth == 0 || (nth == 1 && a <= badge.text_at(s)) { 0.0 } else {
+                    p.size * (if n < 3 { 1.0 } else { 0.7 })
+                }, after: if apart && shut.is_none() { 0.0 } else { p.size * 0.35 } })
+                if let Some((line, a, z)) = shut {
+                    m.lead(a, layout.Fold(line))
+                    m.put(a, z, { pen() with leads: true }, m.more())
+                }
             },
             blocks.Para(_) => {
                 for (_, a, z) in lines { m.within(a, z, pen()) }
@@ -551,14 +641,16 @@ pub fn form(p: layout.Paper, doc: blocks.Doc, s: Str, from: Int, to: Int, width:
                     // unseen with its line's end, so that it leaves no empty one
                     m.sign(a, if near { z } else { z + 1 }, near, pen())
                     let (_, a, z) = lines[lines.len() - 1]
-                    if s.slice(a, z).trim().starts_with(sign) && lines.len() > 2 { m.sign(if near { a } else { a - 1 }, z, near, pen()) }
+                    if s.slice(a, z).trim().starts_with(sign) && lines.len() > 2 {
+                        m.sign(if near { a } else { a - 1 }, z, near, pen())
+                    }
                 }
             },
             blocks.Formula(_) => m.drawn(a, z, c.block, ui.Pink),
             blocks.Table(_) => m.drawn(a, z, c.block, ui.Plain),
             blocks.Front(all) => {
                 let rest = layout.own_front(all)
-                if rest.is_empty() { m.sign(a, z, m.is_near(a, z), pen()) } else { m.drawn(a, z, blocks.Front(rest), ui.Plain) }
+                if rest.is_empty() { m.sign(a, z, m.is_near(a, z), pen()) } else { m.properties(lines) }
             },
             blocks.Rule => m.drawn(a, z, c.block, ui.Faint),
             blocks.Quote(_) | blocks.Callout(_, _, _) => m.quote(lines, c.block),
@@ -571,7 +663,7 @@ pub fn form(p: layout.Paper, doc: blocks.Doc, s: Str, from: Int, to: Int, width:
 }
 
 fn some(s: Str, at: Int) -> Form {
-    form(layout.Paper { fonts: fonts.load(), size: 14.0, refs: map(), photos: map([("p.png", ui.no_photo(900.0, 300.0))]) }, blocks.parse(s), s, at, at, 500.0)
+    form(layout.Paper { fonts: fonts.load(), size: 14.0, refs: map(), photos: map([("p.png", ui.no_photo(900.0, 300.0))]) }, blocks.parse(s), s, at, at, 500.0, [])
 }
 
 // What is seen of a text, with `▣` for a picture.
@@ -595,6 +687,24 @@ test "signs are unseen until the caret is there" {
     assert_eq(seen(s, 0).slice(0, 5), "# Tea")
     assert_eq(seen(s, 9), "Tea\na **b c** d e *\nx m")
     assert_eq(seen("a_b_c 2 * 3 * 4 $5 or $6", 24), "a_b_c 2 * 3 * 4 $5 or $6")
+}
+
+test "a folded heading" {
+    let s = "# A\n\nx\n\n## B\ny\n\n# C\nz"
+    let p = layout.Paper { fonts: fonts.load(), size: 14.0, refs: map(), photos: map() }
+    let f = form(p, blocks.parse(s), s, 0, 0, 500.0, [(0, 3, 15)])
+    assert_eq(f.targets, [(3, layout.Fold(0))])
+    assert_eq(f.looks.filter(|l| l.from >= 3).map(|l| (l.from, l.to)).take(2), [(3, 15), (16, 18)])
+    assert_eq(f.blocks.len(), 2)
+}
+
+test "properties" {
+    let s = "---\nstatus: Open\nicon: x\ndone: true\ntags:\n  - a\n---\n\ny"
+    assert_eq(seen(s, 60), "▣Open\n▣▣\n▣\n  - a\n\ny")
+    // the name shows while it is written
+    assert_eq(seen(s, 6), "status: Open\n▣▣\n▣\n  - a\n\ny")
+    assert_eq(some(s, 60).targets, [(4, layout.Key(10)), (25, layout.Key(29)), (31, layout.Toggle(3)), (36, layout.Key(40))])
+    assert_eq(seen("---\nicon: x\n---\n\ny", 19), "\n\ny")
 }
 
 test "lists, boxes and pictures" {

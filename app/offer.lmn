@@ -1,11 +1,15 @@
 // What is offered at the caret while something is typed: after a "/", what the
 // line can become or have in it, and after "[[", the notes it can lead to.
+use app/badge
+use app/props
 use app/vault
 use ui
 
 pub enum Sign {
     Slash,
     Link,
+    // what a property is, by its name, or a name with ""
+    Property(Str),
 }
 
 // What was typed so far: its sign, where that is, and the words after it.
@@ -21,6 +25,10 @@ pub enum Choice {
     // text to have there, and where in it the caret goes
     Text(Str, Int),
     Note(Str),
+    // what a template says, by its path
+    Fill(Str),
+    // a property, or a name of one
+    Value(Str),
 }
 
 pub struct Offer {
@@ -55,6 +63,8 @@ pub fn ask(s: Str, caret: Int) -> Option[Ask] {
         // what comes after these is not a note's name
         return if words.contains("|") || words.contains("#") { None } else { Some(Ask { sign: Link, at: from + i, words }) }
     }
+    if let Some((at, key)) = props.written(s, caret) { return Some(Ask { sign: Property(key), at, words: s.slice(at, caret) }) }
+    if props.is_in(s, caret) { return None }
     let i = line.last_index_of("/")?
     // not in `and/or` or a path
     if i > 0 && ![" ", "\t"].contains(line.slice(i - 1, i)) { return None }
@@ -77,6 +87,7 @@ fn kinds() -> List[(Offer, Str)] {
         of(ui.Sum, "Formula", "$$", Command("formula-block"), "math latex equation"),
         of(ui.Landscape, "Picture", "![]", Command("picture"), "image photo"),
         of(ui.Table, "Table", "|", Text("| Name | Value |\n|------|-------|\n|      |       |", 2), ""),
+        of(ui.AlignLeft, "Property", "---", Command("property"), "field status due tags"),
         of(ui.Info, "Callout", "> [!note]", Text("> [!note] ", 10), "tip warning box"),
         of(ui.Minus, "Divider", "---", Text("---\n", 4), "line rule"),
     ]
@@ -97,13 +108,31 @@ fn notes(v: vault.Vault, recent: List[Str], open: Option[Str], words: Str) -> Li
     }).sort_by(|x| x.0).take(8).map(|x| Offer { icon: ui.Document, name: vault.title(x.1), hint: vault.folder(x.1), what: Note(x.1) })
 }
 
-pub fn offers(q: Ask, v: vault.Vault, recent: List[Str], open: Option[Str]) -> List[Offer] {
+// Every name that a property has in the notes, those of most of them first.
+pub fn keys(v: vault.Vault) -> List[Str] { often(v.notes.flat_map(|n| badge.fields(n.text).map(|f| f.0)).filter(|k| props.is_seen(k))) }
+
+// What a property is in the notes, and each of several.
+pub fn values(v: vault.Vault, key: Str) -> List[Str] {
+    let k = key.to_lower()
+    often(v.notes.flat_map(|n| badge.fields(n.text).filter(|f| f.0.to_lower() == k).flat_map(|f| badge.each(f.1))))
+}
+
+fn often(all: List[Str]) -> List[Str] { all.group_by(|s| s).entries().sort_by(|e| -e.1.len()).map(|e| e.0) }
+
+pub fn offers(q: Ask, v: vault.Vault, recent: List[Str], open: Option[Str], templates: List[Str]) -> List[Offer] {
     match q.sign {
+        Property(key) => {
+            let w = q.words.trim().to_lower()
+            let all = if key == "" { keys(v) } else { values(v, key).filter(|s| s != "true" && s != "false") }
+            if all.contains(q.words.trim()) { return [] }
+            all.filter(|s| s.to_lower().split(" ").any(|p| p.starts_with(w)) || s.to_lower().starts_with(w)).take(8).map(|s| Offer { icon: ui.AlignLeft, name: s, hint: "", what: Value(s) })
+        },
         Link => notes(v, recent, open, q.words),
         Slash => {
             let w = q.words.trim().to_lower()
             let starts = |s: Str| s.to_lower().split(" ").any(|p| p.starts_with(w))
-            kinds().filter(|k| k.0.name.to_lower().starts_with(w) || starts(k.0.name) || (w != "" && starts(k.1))).map(|k| k.0)
+            let own = templates.filter(|p| w == "" || starts(vault.title(p)) || starts("template")).map(|p| Offer { icon: ui.Copies, name: vault.title(p), hint: "Template", what: Fill(p) })
+            kinds().filter(|k| k.0.name.to_lower().starts_with(w) || starts(k.0.name) || (w != "" && starts(k.1))).map(|k| k.0) + own.take(if w == "" { 4 } else { 8 })
         },
     }
 }
@@ -114,6 +143,7 @@ test "what is asked for" {
     assert_eq(q("say /"), Some((Slash, 4, "")))
     assert_eq((q("and/or"), q("a / b"), q("/x\n")), (None, None, None))
     assert_eq(q("see [[Tea ti"), Some((Link, 4, "Tea ti")))
+    assert_eq((q("---\na: b"), ask("---\na: b/\n---\n", 9)), (None, Some(Ask { sign: Property("a"), at: 7, words: "b/" })))
     assert_eq((q("see [[Tea]] or"), q("[[Tea#h"), q("")), (None, None, None))
 }
 
@@ -124,13 +154,16 @@ test "where a part goes" {
 
 test "what is offered" {
     let none = vault.Vault { notes: [], folders: [], roots: [] }
-    let named = |s: Str| offers(Ask { sign: Slash, at: 0, words: s }, none, [], None).map(|o| o.name)
-    assert_eq(named("").len(), 14)
+    let named = |s: Str| offers(Ask { sign: Slash, at: 0, words: s }, none, [], None, []).map(|o| o.name)
+    assert_eq(named("").len(), 15)
     assert_eq(named("head"), ["Heading 1", "Heading 2", "Heading 3"])
     assert_eq((named("do"), named("math"), named("zz")), (["To-do"], ["Formula"], []))
     let v = { none with notes: ["Home/A tea.md", "Rum.md", "Steam.md", "Work/Tea time.md"].map(|p| vault.Note { path: p, text: "" }) }
-    let found = |s: Str| offers(Ask { sign: Link, at: 0, words: s }, v, ["Steam.md"], Some("Rum.md")).map(|o| (o.name, o.hint))
+    let found = |s: Str| offers(Ask { sign: Link, at: 0, words: s }, v, ["Steam.md"], Some("Rum.md"), []).map(|o| (o.name, o.hint))
     assert_eq(found("tea"), [("Tea time", "Work"), ("A tea", "Home"), ("Steam", "")])
     assert_eq(found("").get(0), Some(("Steam", "")))
     assert_eq(found("rum"), [])
+    let v = { none with notes: ["---\nstatus: To do\ntags: [a, b]\n---\n", "---\nstatus: Done\n---\n", "---\nstatus: Done\nicon: x\n---\n"].map(|t| vault.Note { path: t, text: t }) }
+    let known = |key: Str, s: Str| offers(Ask { sign: Property(key), at: 0, words: s }, v, [], None, []).map(|o| o.name)
+    assert_eq((known("", ""), known("status", ""), known("status", "do"), known("Tags", ""), known("status", "Done")), (["status", "tags"], ["Done", "To do"], ["Done", "To do"], ["a", "b"], []))
 }
