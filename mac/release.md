@@ -1,5 +1,14 @@
 Write right on the page, with a calmer window around it.
 
+**New in 0.3.1**
+
+- Dark mode is a dark gray, not near black, and the top bar and sidebar no longer take on the colors of your wallpaper.
+- Limark opens on one page. If you had 0.2.0, 0.3.0 kept its two panes; **⌘3** brings them back.
+- An empty note says how to begin.
+- The app has the look of current macOS.
+
+**New since 0.2.0**
+
 - **You write on the formatted page.** Headings, lists, to-do boxes, tables and formulas look finished as you type, and the signs of Markdown show only where you are writing. Your notes stay plain `.md` files. **⌘2** shows the Markdown.
 - **Select some words** for a bar with headings, bold, italic, code, links and lists. Type **/** to add a heading, a table, a formula and more, and **[[** to pick a note to link to.
 - **Several folders at once**: **File > Add Folder** opens one beside the others.

@@ -318,6 +318,9 @@ fn more(a: state.App) -> List[ui.Entry[Msg]] {
 
 // ---------- the view ----------
 
+// What an empty note says.
+fn begin() -> Str { "Write, or type / for headings, lists and more" }
+
 // What the bar beside a selection has, each on when it is there already.
 fn marks(a: state.App) -> List[ui.Tool[Msg]] {
     if a.open.is_none() { return [] }
@@ -358,12 +361,12 @@ pub fn view(a: state.App) -> ui.Node[Msg] {
     let page = ui.Canvas(board(a), "The page", [], |i| Hear(i))
     let body = match a.open {
         Some(p) if a.mode == state.Paged => {
-            let page = { ui.draft(p, a.text(), a.from, a.to) with looks: a.form.looks, blocks: a.form.blocks, size: a.size, measure: a.page_width() }
+            let page = { ui.draft(p, a.text(), a.from, a.to) with looks: a.form.looks, blocks: a.form.blocks, size: a.size, measure: a.page_width(), hint: begin() }
             ui.Page(page, "The note’s text", |s, from, to| Wrote(s, from, to), |at| Led(at))
         },
         Some(p) if a.mode != state.Reading => {
             let s = a.text()
-            let editor = ui.Grow(ui.Editor({ ui.draft(p, s, a.from, a.to) with inks: inks(s) }, "The note’s text", |s, from, to| Wrote(s, from, to)))
+            let editor = ui.Grow(ui.Editor({ ui.draft(p, s, a.from, a.to) with inks: inks(s), hint: begin() }, "The note’s text", |s, from, to| Wrote(s, from, to)))
             if a.mode == state.Writing { editor } else { ui.Row([editor, page]) }
         },
         _ => page,
