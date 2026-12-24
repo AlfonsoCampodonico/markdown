@@ -17,6 +17,7 @@ Tags such as #idea and #work/plans are found by clicking them.
 - [ ] Rename this note with **Command-R**, and see the links to it change
   1. Lists go on when you press Enter
   2. Tab moves an item in
+  3. The grip beside a line drags it to another place
 
 > [!tip] Other programs may write here too
 > The notes are files, so an assistant that you connect, or another editor, can change them while they are open. What they change shows here.
@@ -27,6 +28,9 @@ Tags such as #idea and #work/plans are found by clicking them.
 | Command-B, I, E | **bold**, *italic*, `code` |
 | Command-K | goes to a note, or makes a [link](https://commonmark.org) of the words selected |
 | Command-D | keeps the note in Favorites |
+| Shift-Command-D | goes to today's note |
+| Shift-Command-P | adds a property, such as a status or a date |
+| Shift-Command-G | shows all notes and their links |
 
 ```sh
 # code keeps its spaces
