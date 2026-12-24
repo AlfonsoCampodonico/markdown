@@ -558,6 +558,13 @@ fn properties(mut self: Maker, lines: List[(Int, Int, Int)]) {
                 self.lead(from, layout.Toggle(line))
                 self.put(from, z, { pen() with leads: true }, self.tickbox(self.s.slice(from, z).trim() == "true"))
             },
+            // one of several, without the signs around them
+            own if own.starts_with("[") && !own.starts_with("[[") && own.ends_with("]") && self.b[z - 1] == 93 => {
+                let near = self.is_near(from, z)
+                self.sign(from, from + 1, near, pen())
+                self.within(from + 1, z - 1, pen())
+                self.sign(z - 1, z, near, pen())
+            },
             _ => self.within(from, z, pen()),
         }
     }

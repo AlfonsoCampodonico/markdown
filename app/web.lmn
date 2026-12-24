@@ -209,7 +209,7 @@ fn buttons(self: Web, width: Float) -> List[(Float, Float, Str, Does)] {
 }
 
 pub fn draw(self: Web, v: vault.Vault, open: Str, f: fonts.Fonts, width: Float, height: Float) -> ui.Board {
-    let mut out: List[ui.Shape] = []
+    let mut out: List[ui.Shape] = [ui.Box(0.0, 0.0, width, height, ui.Paper)]
     let here = self.dots.with_index().find(|d| d.1.path == open)?.0 ?? -1
     let places = self.dots.map(|d| self.spot(d, width, height))
     let seen = |p: (Float, Float)| p.0 > -60.0 && p.0 < width + 60.0 && p.1 > 0.0 && p.1 < height + 30.0

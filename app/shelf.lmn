@@ -270,7 +270,7 @@ fn ink(s: Str) -> ui.Ink {
         },
     }
     let all = [ui.Blue, ui.Purple, ui.Pink, ui.Orange, ui.Teal, ui.Green, ui.Yellow]
-    all[s.to_lower().bytes().fold(7, |n, b| (n * 31 + b) % 100_003) % all.len()]
+    all[s.to_lower().bytes().fold(28, |n, b| (n * 131 + b) % 65_521) % all.len()]
 }
 
 struct Painter {
@@ -356,6 +356,7 @@ fn drop(mut self: Painter, x: Float, y: Float, all: List[(Str, Bool)], ticks: Bo
 // All that is drawn of it, so large, and what is pressed there.
 pub fn sight(v: vault.Vault, p: Str, plan: Plan, r: Reach, f: fonts.Fonts, width: Float, height: Float) -> Sight {
     let mut t = Painter { f, out: Sight { shapes: [], spots: [], width, height, edit: None, columns: [] } }
+    t.out.shapes.push(ui.Box(0.0, 0.0, width, height, ui.Paper))
     let all = items(v, p, plan)
     if plan.board { t.board(plan, r, all, width, height) } else { t.table(plan, r, all, width, height) }
     // the head stays where it is
