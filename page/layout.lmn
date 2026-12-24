@@ -19,6 +19,8 @@ pub enum Target {
     Sight(Int),
     // what shows that a heading on this line has something under it, unseen
     Fold(Int),
+    // the name of a property, by its end
+    Key(Int),
 }
 
 pub struct Hit {

@@ -8,6 +8,7 @@ use app/disk
 use app/edit
 use app/offer
 use app/parts
+use app/props
 use app/state
 use app/vault
 use md/blocks
@@ -311,6 +312,8 @@ fn menus(a: state.App) -> List[ui.Menu[Msg]] {
             format("Code Block", "", "code-block"),
             format("Formula Block", "", "formula-block"),
             ui.Line,
+            format("Add Property", "shift+P", "property"),
+            ui.Line,
             format("Move In", "]", "in"),
             format("Move Out", "[", "out"),
             format("Move Up", "alt+Up", "up"),
@@ -559,13 +562,14 @@ fn act(mut a: state.App, m: Msg) {
             a.typing = s != a.text()
             if a.quiet >= 0 && offer.ask(s, to).map(|q| q.at) != Some(a.quiet) { a.quiet = -1 }
             // the arrows go past what is folded
-            let d = if a.mode == state.Paged && s == a.text() { a.pass(d) } else { d }
-            a.write(if a.mode == state.Paged { album.typed(a.draft(), d) ?? edit.typed_on_page(a.draft(), d) } else { edit.typed(a.draft(), d) })
+            let d = if a.mode == state.Paged && s == a.text() { a.pass(props.pass(a.draft(), d)) } else { d }
+            a.write(if a.mode == state.Paged { props.typed(a.draft(), d) ?? (album.typed(a.draft(), d) ?? edit.typed_on_page(a.draft(), d)) } else { edit.typed(a.draft(), d) })
         },
         Led(at) => if let Some((_, to)) = a.form.targets.find(|t| t.0 == at) {
             match to {
                 layout.Sight(end) => a.hold(at, end),
                 layout.Fold(line) => a.fold_at(line),
+                layout.Key(end) => { (a.from, a.to) = (at, end) },
                 _ => go_to(mut a, to, 0),
             }
         },
@@ -605,6 +609,7 @@ fn take(mut a: state.App, q: offer.Ask, what: offer.Choice) {
             let before = if s == "[[" { "" } else { offer.apart(a.text(), q) }
             a.answer(q, before + s, before.len() + caret)
         },
+        offer.Value(s) => a.answer(q, s, s.len()),
         offer.Fill(p) => {
             a.put_template(q, p)
             a.typing = false
@@ -730,6 +735,7 @@ fn formatted(d: edit.Draft, id: Str) -> Option[edit.Draft] {
         "quote" => edit.starts(d, "> "),
         "code-block" => edit.fence(d, "```"),
         "formula-block" => edit.fence(d, "$$"),
+        "property" => props.more(d),
         "in" => edit.shift(d, true),
         "out" => edit.shift(d, false),
         _ => { return None },
@@ -742,7 +748,7 @@ fn go_to(mut a: state.App, to: layout.Target, first: Int) {
     match to {
         layout.Toggle(line) => a.toggle(first + line),
         layout.Note(name, heading) => a.follow_link(name, heading),
-        layout.Sight(_) | layout.Fold(_) => {},
+        layout.Sight(_) | layout.Fold(_) | layout.Key(_) => {},
         layout.Tag(t) => a.look_for("#{t}"),
         layout.Web(url) => {
             // the sandbox lets no other program be opened from here
@@ -997,6 +1003,31 @@ test "parts by hand, folding and the outline" {
     assert_eq(t.state.from, 8)
     assert(t.menu("Fold All"))
     assert(t.menu("Unfold All"))
+}
+
+test "properties on the page" {
+    let mut t = opened()
+    let text = "The note’s text"
+    let write = |mut t: ui.Trial[state.App, Msg], what: Str| {
+        let (s, i) = (t.state.text(), t.state.from)
+        t.write(text, s.slice(0, i) + what + s.slice(t.state.to, s.len()), i + what.len(), i + what.len())
+    }
+    assert(t.menu("Page"))
+    assert(t.menu("Add Property"))
+    assert_eq((t.state.from, t.state.to), (4, 12))
+    assert(write(mut t, "status"))
+    assert(write(mut t, "\n"))
+    assert(write(mut t, "Open"))
+    assert(write(mut t, "\n"))
+    assert(t.state.text().starts_with("---\nstatus: Open\n---\n\nto [[b]]"))
+    assert_eq(t.state.from, 23)
+    // its name, and the box of one that is true or false
+    assert(t.press(text, 4))
+    assert_eq((t.state.from, t.state.to), (4, 10))
+    t.state.write(edit.Draft { text: "---\ndone: false\n---\n\nx", from: 23, to: 23 })
+    t.state.shape()
+    assert(t.press(text, 10))
+    assert(t.state.text().contains("done: true"))
 }
 
 test "tabs, today and templates in the window" {

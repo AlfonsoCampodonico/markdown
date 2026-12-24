@@ -10,6 +10,7 @@ use app/disk
 use app/edit
 use app/offer
 use app/parts
+use app/props
 use app/vault
 use md/blocks
 use page/fonts
@@ -872,7 +873,7 @@ pub fn answer(mut self: App, q: offer.Ask, made: Str, caret: Int) {
 
 pub fn toggle(mut self: App, line: Int) {
     let Some(p) = self.open else { return }
-    self.save(p, edit.tick(self.text(), line))
+    self.save(p, props.flip(self.text(), line) ?? edit.tick(self.text(), line))
     self.set()
 }
 

@@ -67,28 +67,55 @@ pub fn fields(s: Str) -> List[(Str, Str)] {
     out
 }
 
+// What a property is without the quotes around it.
+pub fn bare(value: Str) -> Str {
+    let v = value.trim()
+    for q in ["\"", "'"] {
+        if v.len() > 1 && v.starts_with(q) && v.ends_with(q) { return v.slice(1, v.len() - 1) }
+    }
+    v
+}
+
+// Each of what a property is: `[a, b]`, or a line for each after `-`.
+pub fn each(value: Str) -> List[Str] {
+    let v = value.trim()
+    let all = if v.starts_with("[") && !v.starts_with("[[") && v.ends_with("]") {
+        v.slice(1, v.len() - 1).split(",")
+    } else if value.starts_with("\n") || v.starts_with("- ") {
+        v.split("\n").map(|l| if l.trim().starts_with("-") { l.trim().slice(1, l.trim().len()) } else { l })
+    } else {
+        [v]
+    }
+    all.map(bare).filter(|s| s != "")
+}
+
+// What the first property with this name is, as it is read.
+pub fn property(s: Str, key: Str) -> Str {
+    let own = fields(s).find(|f| f.0.to_lower() == key.to_lower())?.1 ?? ""
+    each(own).join(", ")
+}
+
 pub fn has(s: Str, key: Str) -> Bool { fields(s).any(|f| f.0.to_lower() == key.to_lower()) }
 
 // The text with another property, whatever it is, in place of the one there is
 // or after the rest.
 pub fn with_property(s: Str, key: Str, value: Str) -> Str {
-    let all = fields(s)
     let line = if value == "" || value.starts_with("\n") { "{key}:{value}" } else { "{key}: {value}" }
+    let Some((lines, at)) = front(s) else { return "---\n{line}\n---\n\n{s}" }
     let mut out: List[Str] = []
     let mut put = false
-    for (k, v) in all {
-        if k.to_lower() == key.to_lower() {
-            if !put { out.push(line) }
+    // in the lines of the one that goes
+    let mut old = false
+    for l in lines {
+        if old && [" ", "-", "\t"].contains(l.slice(0, 1)) { continue }
+        old = l.to_lower().starts_with("{key.to_lower()}:")
+        if !old { out.push(l) } else if !put {
+            out.push(line)
             put = true
-        } else {
-            out.push(if v == "" || v.starts_with("\n") { "{k}:{v}" } else { "{k}: {v}" })
         }
     }
     if !put { out.push(line) }
-    "---\n{out.join("\n")}\n---\n" + (match front(s) {
-        Some((_, at)) => s.slice(at, s.len()),
-        None => "\n" + s,
-    })
+    "---\n{out.join("\n")}\n---\n{s.slice(at, s.len())}"
 }
 
 // The text with another icon or colour, or with "" none.
@@ -122,7 +149,9 @@ pub fn place(title: Str, s: Str) -> ui.Place {
 test "any property" {
     let s = "---\ntags:\n  - a\n  - b\nDue: x\n---\nt"
     assert_eq(fields(s), [("tags", "\n  - a\n  - b"), ("Due", "x")])
+    assert_eq((property(s, "Tags"), property(s, "x"), each("[\"a b\", c]"), each("'[[x]]'")), ("a, b", "", ["a b", "c"], ["[[x]]"]))
     assert_eq(with_property(s, "due", "y"), "---\ntags:\n  - a\n  - b\ndue: y\n---\nt")
+    assert_eq(with_property("---\n# mine\na:\n- x\nb: 1\n---\n", "a", "y"), "---\n# mine\na: y\nb: 1\n---\n")
     assert_eq(with_property("t", "done", ""), "---\ndone:\n---\n\nt")
 }
 
