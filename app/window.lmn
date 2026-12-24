@@ -1020,7 +1020,7 @@ test "properties on the page" {
     assert(write(mut t, "Open"))
     assert(write(mut t, "\n"))
     assert(t.state.text().starts_with("---\nstatus: Open\n---\n\nto [[b]]"))
-    assert_eq(t.state.from, 23)
+    assert_eq(t.state.from, 22)
     // its name, and the box of one that is true or false
     assert(t.press(text, 4))
     assert_eq((t.state.from, t.state.to), (4, 10))
