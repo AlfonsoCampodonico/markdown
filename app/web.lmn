@@ -232,10 +232,21 @@ pub fn draw(self: Web, v: vault.Vault, open: Str, f: fonts.Fonts, width: Float, 
         // no line is seen through it
         out.push(ui.Disc(x, y, r + 1.5, ui.Paper))
         out.push(ui.Disc(x, y, r, ink))
-        if i == here || beside[i] || self.size > 0.75 || (self.size > 0.4 && d.links > 3) || d.links > 9 {
-            let s = short(vault.title(d.path))
-            out.push(ui.Coded(x, y + r + 10.0, s, 11.0, i == here, false, ui.Around, if i == here || beside[i] { ui.Plain } else { ui.Faint }))
-        }
+    }
+    // their names: that of the open note first, then those beside it, and none
+    // over another
+    let mut taken: List[(Float, Float, Float)] = []
+    for (i, d) in self.dots.with_index().sort_by(|x| if x.0 == here { -2000 } else if beside[x.0] { -1000 - x.1.links } else { -x.1.links }) {
+        let (x, y) = places[i]
+        let near = i == here || beside[i]
+        if !seen((x, y)) || !(near || self.size > 0.75 || (self.size > 0.4 && d.links > 3) || d.links > 9) { continue }
+        let s = short(vault.title(d.path))
+        let half = s.chars().len().to_float() * 3.4 + 3.0
+        let free = |y: Float| !taken.any(|t| (t.0 - x).abs() < t.2 + half && (t.1 - y).abs() < 13.0)
+        let r = self.round(d) + 10.0
+        let at = if free(y + r) { y + r } else if free(y - r) { y - r } else if near { y + r } else { continue }
+        taken.push((x, at, half))
+        out.push(ui.Coded(x, at, s, 11.0, i == here, false, ui.Around, if near { ui.Plain } else { ui.Faint }))
     }
     let _ = f
     out.push(ui.Box(0.0, 0.0, width, head() - 8.0, ui.Sheer(ui.Paper, 0.92)))
