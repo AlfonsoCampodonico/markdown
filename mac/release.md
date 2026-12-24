@@ -1,4 +1,16 @@
-Pictures show in your notes, and you add one by pasting it.
+Limark gets what you may miss from Obsidian and Notion: an outline, folding, blocks you can drag, tabs, daily notes, templates, properties, tables and boards of notes, and a graph. Your notes stay plain Markdown files.
+
+**New in 0.6.0**
+
+- **Move a block**: point at a paragraph, a heading or a list item, and drag the grip beside it. **⌥⌘↑** and **⌥⌘↓** do the same.
+- **Fold a section** with the arrow beside its heading, and see all headings in **View > Outline** (**⌥⌘O**).
+- **Tabs**: **⌘T**, or **Open in New Tab** in a note's menu.
+- **Daily notes**: **Today** in the sidebar (**⇧⌘D**).
+- **Templates**: notes in a `Templates` folder. Start a note with one from **File > New from Template**, or type **/** and its name.
+- **Properties**: **⇧⌘P** adds a status, a date, tags or anything else, and you write them at the top of the page.
+- **Tables and boards of notes**: in a folder's **…** menu. Write in the cells, drag cards between columns, sort and filter.
+- **Graph**: **⇧⌘G** shows your notes and their links.
+- A **to-do** is now **⇧⌘T**, because **⌘T** is a new tab.
 
 **New in 0.5.0**
 
