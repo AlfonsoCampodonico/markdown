@@ -1,4 +1,11 @@
-Open folders right in the window, each with its own section in the sidebar.
+Pictures show in your notes, and you add one by pasting it.
+
+**New in 0.5.0**
+
+- **Pictures show in the note**, on the formatted page and beside the Markdown. A picture is never wider than the text; a number after its words, as in `![A cat|300](cat.png)`, makes it smaller.
+- **Paste a picture, drop it on the page**, type **/picture**, or use **Format > Picture…**. The file is kept in an `attachments` folder beside the note. For some files macOS doesn't let Limark read, it asks you first.
+- **Click a picture** to select it, and click again to see its Markdown. Backspace removes it from the note; the file stays.
+- **Move a note** to another folder and its pictures still show.
 
 **New in 0.4.0**
 
@@ -32,7 +39,7 @@ Notes are plain `.md` files that the app saves as you type, so try it on a copy 
 
 ## Known limits
 
-- Pictures show as their description.
+- Pictures from the web show as their description.
 - Clicking a web link copies its address.
 - With the app open, logging out may take a second try.
 

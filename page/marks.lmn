@@ -18,6 +18,8 @@ pub enum Mark {
     Circle(Float, Float, Float, Float, ui.Ink),
     // what a line through these points has inside
     Area(List[(Float, Float)], ui.Ink),
+    // a photo in a box: its left, top, width and height
+    Shot(Float, Float, Float, Float, ui.Photo),
 }
 
 // Marks around a point on the line that text stands on: how far they go to
@@ -53,6 +55,7 @@ pub fn moved(m: Mark, dx: Float, dy: Float) -> Mark {
         Dot(x, y, r, ink) => Dot(x + dx, y + dy, r, ink),
         Circle(x, y, r, w, ink) => Circle(x + dx, y + dy, r, w, ink),
         Area(points, ink) => Area(points.map(|p| (p.0 + dx, p.1 + dy)), ink),
+        Shot(x, y, w, h, photo) => Shot(x + dx, y + dy, w, h, photo),
     }
 }
 
@@ -85,5 +88,6 @@ pub fn shape(m: Mark) -> ui.Shape {
         Dot(x, y, r, ink) => ui.Disc(x, y, r, ink),
         Circle(x, y, r, w, ink) => ui.Ring(x, y, r, w, ink),
         Area(points, ink) => ui.Fill(points, ink),
+        Shot(x, y, w, h, photo) => ui.Shot(x, y, w, h, photo),
     }
 }

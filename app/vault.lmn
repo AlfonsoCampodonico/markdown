@@ -103,6 +103,9 @@ pub fn is_note(p: Str) -> Bool {
     e == ".md" || e == ".markdown"
 }
 
+// A file that a note shows in its place.
+pub fn is_picture(p: Str) -> Bool { [".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".tiff", ".tif", ".bmp"].contains(path.ext(p).to_lower()) }
+
 // Files and folders that start with a dot are other programs' own, or in the
 // trash.
 fn is_hidden(p: Str) -> Bool { p.split("/").any(|s| s.starts_with(".")) }
@@ -352,7 +355,13 @@ pub fn relinked(self: Vault, moved: fn(Str) -> Str) -> List[Note] {
         let mut s = ""
         let mut at = 0
         for l in links(n.text) {
-            let Some(to) = before.resolve(n.path, l.target) else { continue }
+            let Some(to) = before.resolve(n.path, l.target) else {
+                if let Some(p) = self.stays(n.path, own, l, moved) {
+                    s = s + n.text.slice(at, l.from) + p
+                    at = l.to
+                }
+                continue
+            }
             let now = moved(to)
             // it still says the right note
             if after.resolve(own, l.target) == Some(now) { continue }
@@ -362,6 +371,14 @@ pub fn relinked(self: Vault, moved: fn(Str) -> Str) -> List[Note] {
         if at > 0 { out.push(Note { path: n.path, text: s + n.text.slice(at, n.text.len()) }) }
     }
     out
+}
+
+// A picture's file from where its note goes, when that is not the same.
+fn stays(self: Vault, was: Str, own: Str, l: Link, moved: fn(Str) -> Str) -> Option[Str] {
+    if l.wiki || !is_picture(l.target) || l.target.starts_with("/") || folder(was) == folder(own) || self.root(was) != self.root(own) { return None }
+    let from = |p: Str| path.clean(within(folder(p), l.target.replace("%20", " ")))
+    let now = moved(from(was))
+    if now.starts_with("..") || from(own) == now { None } else { Some(plain_target(own, now)) }
 }
 
 // The shortest name that leads to a note.
@@ -548,4 +565,12 @@ test "several folders" (fs: virtual Fs) {
     let Ok((at, p)) = h.at("Home/x/Plan.md") else { panic("no place") }
     assert_eq((p, at.exists(p)), ("x/Plan.md", true))
     assert(h.at("Else/a.md").is_err())
+}
+
+test "pictures stay where they are when a note moves" {
+    let v = Vault { notes: [Note { path: "x/a.md", text: "![](attachments/b%20c.png) ![](/d.png) [[b]]" }], folders: ["x", "y"], roots: [] }
+    assert_eq(v.relinked(|p| if p == "x/a.md" { "y/a.md" } else { p }).map(|n| n.text), ["![](../x/attachments/b%20c.png) ![](/d.png) [[b]]"])
+    // they go along with a folder, and a note only gets another name
+    assert(v.relinked(|p| p.replace("x/", "z/")).is_empty())
+    assert(v.relinked(|p| if p == "x/a.md" { "x/b.md" } else { p }).is_empty())
 }

@@ -11,6 +11,7 @@ It opens folders of plain `.md` files. You write right on the formatted page, an
 - **Any folder, or several**: ⌘O, or **Add a folder** at the end of the sidebar, puts one more in the same window, with a section of its own that folds. The **…** beside its name adds a note to it, or closes it. **File > Open Recent** has the ones you closed. Search and links go across all that are open. Each comes back as you left it.
 - **Favorites** (⌘D) stay at the top, and a note can have its own icon and color, from the **…** menu. They are kept in the note's front matter, as `icon:` and `color:`.
 - **Links between notes**: type `[[` and pick one. `[[Note]]`, `[[Note#Heading]]` and `[[Note|shown text]]`. Each page ends with the notes that link to it, and renaming a note changes the links to it.
+- **Pictures** show in the note: paste one, drop it on the page, or type `/picture`. The file is kept in an `attachments` folder beside the note. `![A cat|300](cat.png)` sets its width, `![[cat.png]]` works too, and a second click on a picture shows how it is written.
 - **Markdown**: CommonMark's headings, lists, quotes, code, links and emphasis, with tables, to-do boxes you can click, callouts (`> [!tip]`), `==highlights==`, `~~strikethrough~~` and `#tags`.
 - **LaTeX** between `$` or `$$`: fractions, roots, scripts, sums and integrals, matrices, cases, aligned lines, accents and Greek. A command it does not know shows as it is written.
 - **Its own font**: notes and code are in Limen Mono, a monospaced font that comes with the app.
@@ -58,7 +59,7 @@ The window shows an assistant's changes within a second or two.
 
 ## What it can't do yet
 
-- Pictures show as their description: Limen's drawings have no images.
+- Pictures from the web show as their description: the app doesn't use the network.
 - A web link copies its address when clicked: a Limen program can't open another program.
 
 ## How it is made
