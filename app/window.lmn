@@ -508,7 +508,10 @@ pub fn view(a: state.App) -> ui.Node[Msg] {
         },
         _ => page,
     }
-    let body = if a.outline && a.open.is_some() && plan.is_none() && a.web.is_none() { ui.Row([ui.Grow(body), outline(a)]) } else { body }
+    // in a row without the outline too, so that the text is the same one, with its caret, once it comes
+    let body = if a.open.is_some() && plan.is_none() && a.web.is_none() {
+        ui.Row([ui.Grow(body)] + if a.outline { [outline(a)] } else { [] })
+    } else { body }
     let undo = if a.gone.is_some() { [ui.Button("Undo", Do("restore"))] } else { [] }
     let main = if a.told == "" { body } else { ui.Column([ui.Grow(body), ui.Row([ui.Grow(ui.Label(a.told))] + undo + [ui.IconButton(ui.Cross, "Dismiss", Do("ok"))])]) }
     let all = rows(a)
