@@ -46,7 +46,7 @@ grep -q "typed é" "$notes/Plans.md"
 [ -d "$notes/Work" ] && [ ! -e "$notes/Work/Deep.md" ] && [ ! -e "$notes/Deep.md" ]
 if [ "$CI" ]; then
   defaults write -g AppleInterfaceStyle Dark
-  drive dark "1500 p;1600 s2;2600 p;2700 q"
+  drive dark "1500 p;1600 s3;2600 p;2700 q"
   [ "$mode" = Dark ] || defaults delete -g AppleInterfaceStyle
 
   # the app as Finder opens it: first asking for a folder, then with one
