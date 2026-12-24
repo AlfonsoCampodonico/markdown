@@ -1,5 +1,11 @@
 Limark gets what you may miss from Obsidian and Notion: an outline, folding, blocks you can drag, tabs, daily notes, templates, properties, tables and boards of notes, and a graph. Your notes stay plain Markdown files.
 
+**New in 0.6.1**
+
+- **No more three dots.** The bar over a note has a button for each way to see it, and for favorite, outline, graph, save a copy and delete.
+- **Click the note's title** to rename or move it, give it an icon, or copy a link to it.
+- **Point at a folder** in the sidebar for a **+** that adds a note. A right click on a folder or a note has the rest.
+
 **New in 0.6.0**
 
 - **Move a block**: point at a paragraph, a heading or a list item, and drag the grip beside it. **⌥⌘↑** and **⌥⌘↓** do the same.
@@ -8,7 +14,7 @@ Limark gets what you may miss from Obsidian and Notion: an outline, folding, blo
 - **Daily notes**: **Today** in the sidebar (**⇧⌘D**).
 - **Templates**: notes in a `Templates` folder. Start a note with one from **File > New from Template**, or type **/** and its name.
 - **Properties**: **⇧⌘P** adds a status, a date, tags or anything else, and you write them at the top of the page.
-- **Tables and boards of notes**: in a folder's **…** menu. Write in the cells, drag cards between columns, sort and filter.
+- **Tables and boards of notes**: from a right click on a folder. Write in the cells, drag cards between columns, sort and filter.
 - **Graph**: **⇧⌘G** shows your notes and their links.
 - A **to-do** is now **⇧⌘T**, because **⌘T** is a new tab.
 
@@ -22,8 +28,8 @@ Limark gets what you may miss from Obsidian and Notion: an outline, folding, blo
 **New in 0.4.0**
 
 - **⌘O** or **Add a folder** in the sidebar opens a folder in the same window. Your open note stays where it is, and nothing starts again.
-- **Each folder is a section** that you can fold. Point at it for the **…** button: add a note, a folder, share it with assistants, or close it. **File > Open Recent** brings a closed folder back as you left it.
-- **Every note and folder has the same menu**, on **…** or a right click.
+- **Each folder is a section** that you can fold. A right click on it adds a note or a folder, shares it with assistants, or closes it. **File > Open Recent** brings a closed folder back as you left it.
+- **Every note and folder has the same menu**, on a right click.
 - Folders without notes, such as `node_modules`, no longer fill the sidebar.
 - If you had 0.2.0 or older, Limark opens on one page. **⌘3** shows both sides.
 
@@ -32,7 +38,7 @@ Limark gets what you may miss from Obsidian and Notion: an outline, folding, blo
 - **You write on the formatted page.** Headings, lists, to-do boxes, tables and formulas look finished as you type, and the signs of Markdown show only where you are writing. Your notes stay plain `.md` files. **⌘2** shows the Markdown.
 - **Select some words** for a bar with headings, bold, italic, code, links and lists. Type **/** to add a heading, a table, a formula and more, and **[[** to pick a note to link to.
 - **Assistants**: **File > Assistants** connects Claude Desktop, Claude Code or another app, and you choose which folders they reach.
-- **A new sidebar**: favorites (**⌘D**) on top, a section for each folder, and an icon and color for a note, from the **…** menu.
+- **A new sidebar**: favorites (**⌘D**) on top, a section for each folder, and an icon and color for a note, from the menu on its title.
 - **⌘K** goes to a note.
 
 Coming from 0.2.0: your folder, notes and settings stay as they are. Only the folder you had open stays shared with assistants.
