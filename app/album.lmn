@@ -1,0 +1,145 @@
+// The pictures of notes: where a note has one, where its file may be, and new
+// ones that are kept beside the note.
+use app/edit
+use app/vault
+use path
+use text
+use ui
+
+// The endings of the files that are shown.
+pub fn kinds() -> List[Str] { ["png", "jpg", "jpeg", "gif", "webp", "heic", "tiff", "tif", "bmp"] }
+
+// A picture in a text: where its Markdown starts and ends, and its file.
+pub struct Sight {
+    pub from: Int,
+    pub to: Int,
+    pub url: Str,
+}
+
+pub fn sights(s: Str) -> List[Sight] {
+    let mut out: List[Sight] = []
+    for l in vault.links(s) {
+        let url = l.target.trim()
+        if !vault.is_picture(url) { continue }
+        let end = if l.wiki { "]]" } else { ")" }
+        let Some(e) = s.slice(l.to, s.len()).index_of(end) else { continue }
+        let before = s.slice(0, l.from - 2)
+        let from = if l.wiki {
+            if !before.ends_with("!") { continue }
+            before.len() - 1
+        } else {
+            // the last `![` on its line, whose words end where these start
+            let Some(i) = before.last_index_of("![") else { continue }
+            let words = before.slice(i + 2, before.len())
+            if words.contains("\n") || words.contains("]") { continue }
+            i
+        }
+        out.push(Sight { from, to: l.to + e + end.len(), url })
+    }
+    out
+}
+
+fn plain(url: Str) -> Str { url.replace("%20", " ") }
+
+// Where the file of a picture may be, in the open folder that has the note, the
+// likeliest first: from the note, from the folder's top, or where new ones go,
+// as a name alone says no folder.
+pub fn places(note: Str, url: Str) -> List[Str] {
+    let dir = vault.folder(note)
+    let own = plain(url)
+    let bare = if own.starts_with("/") { own.slice(1, own.len()) } else { own }
+    let name = path.base(own)
+    let all = [vault.within(dir, bare), bare, vault.within(dir, "attachments/{name}"), "attachments/{name}"].map(|p| path.clean(p))
+    (if own.starts_with("/") { all.skip(1) } else { all }).filter(|p| !p.starts_with("..") && !p.starts_with("/")).distinct()
+}
+
+// A name for the file of a new one, which a link can say as it is.
+pub fn named(name: Str, now: Str) -> Str {
+    // one that was copied and is in no file
+    if name == "picture.png" { return "picture-{now}.png" }
+    let mut out = ""
+    for c in path.stem(name).chars() {
+        let bad = [" ", "\t", "\n", "(", ")", "[", "]", "<", ">", "#", "|", "%", ":", "\\", "/", "\"", "?", "*", "\u{202f}", "\u{a0}"].contains(c)
+        if !bad { out = out + c } else if out != "" && !out.ends_with("-") { out = out + "-" }
+    }
+    while out.starts_with(".") || out.starts_with("-") { out = out.slice(1, out.len()) }
+    while out.ends_with("-") { out = out.slice(0, out.len() - 1) }
+    (if out == "" { "picture" } else { out }) + path.ext(name).to_lower()
+}
+
+// Writes a new one in `attachments`, beside the notes in `dir`, under a name
+// that is free, and gives its path from there.
+pub fn keep(fs: Fs, dir: Str, name: Str, data: Bytes) -> Result[Str, IoError] {
+    let into = vault.within(dir, "attachments")
+    if !fs.is_dir(into) { fs.make_dir(into)? }
+    let mut n = 1
+    while true {
+        let own = if n == 1 { name } else { "{path.stem(name)}-{n}{path.ext(name)}" }
+        let p = vault.within(into, own)
+        if !fs.exists(p) {
+            fs.write(p, data.to_str())?
+            return Ok("attachments/{own}")
+        }
+        n = n + 1
+    }
+    Ok("")
+}
+
+// Which file it is and when it was written, to know it when it did not change.
+pub fn find(fs: Fs, all: List[Str]) -> Option[(Str, Str)] {
+    for p in all {
+        if let Ok(i) = fs.info(p) && !fs.is_dir(p) { return Some((p, "{p} {i.modified_ms / 1ms} {i.size}")) }
+    }
+    None
+}
+
+// Puts pictures where the caret is, or for what is selected, each a paragraph
+// of its own, and has the caret go on after them.
+pub fn put(d: edit.Draft, files: List[Str]) -> edit.Draft {
+    let made = files.map(|f| "![]({f})").join("\n\n")
+    let (before, after) = (d.text.slice(0, d.from), d.text.slice(d.to, d.text.len()))
+    let line = before.slice(before.last_index_of("\n").map(|i| i + 1) ?? 0, before.len()).trim()
+    let above = if before == "" || before.ends_with("\n\n") || ["-", "*", "+", ">", "- [ ]"].contains(line) { "" } else if before.ends_with("\n") { "\n" } else { "\n\n" }
+    let under = if after.starts_with("\n\n") { "" } else if after.starts_with("\n") { "\n" } else { "\n\n" }
+    // in the text after them, or at their end where there is a gap already
+    let at = before.len() + above.len() + made.len() + (if after.starts_with("\n") { 0 } else { under.len() })
+    edit.Draft { text: before + above + made + under + after, from: at, to: at }
+}
+
+// The whole of a picture goes with the one letter of it that was taken away at
+// its end or its start, where nobody sees them.
+pub fn typed(had: edit.Draft, d: edit.Draft) -> Option[edit.Draft] {
+    if had.from != had.to || d.from != d.to || d.text.len() != had.text.len() - 1 { return None }
+    let s = sights(had.text).find(|s| (had.to == s.to && d.to == s.to - 1) || (had.to == s.from && d.to == s.from && had.text.slice(s.from + 1, had.text.len()) == d.text.slice(s.from, d.text.len())))?
+    Some(edit.Draft { text: had.text.slice(0, s.from) + had.text.slice(s.to, had.text.len()), from: s.from, to: s.from })
+}
+
+test "where pictures are" {
+    let s = "a ![x](b.png) ![[c d.JPG|300]] [e](f.png)\n```\n![](g.png)\n```\n![h](i.md) ![](https://j.k/l.png) ![](m%20n.png \"t\")"
+    assert_eq(sights(s).map(|x| (s.slice(x.from, x.to), x.url)), [("![x](b.png)", "b.png"), ("![[c d.JPG|300]]", "c d.JPG"), ("![](m%20n.png \"t\")", "m%20n.png")])
+}
+
+test "where their files may be" {
+    assert_eq(places("work/a.md", "b%20c.png"), ["work/b c.png", "b c.png", "work/attachments/b c.png", "attachments/b c.png"])
+    assert_eq(places("work/a.md", "../x/b.png"), ["x/b.png", "work/attachments/b.png", "attachments/b.png"])
+    assert_eq(places("a.md", "attachments/b.png"), ["attachments/b.png"])
+    assert_eq(places("a.md", "../../b.png"), ["attachments/b.png"])
+}
+
+test "new ones" (fs: virtual Fs) {
+    assert_eq((named("Screen Shot (2).PNG", "x"), named("picture.png", "2026"), named("[].jpg", "x")), ("Screen-Shot-2.png", "picture-2026.png", "picture.jpg"))
+    fs.make_dir("w") ?? panic("no folder")
+    assert_eq(keep(fs, "w", "a.png", "1".to_bytes()), Ok("attachments/a.png"))
+    assert_eq(keep(fs, "w", "a.png", "2".to_bytes()), Ok("attachments/a-2.png"))
+    assert_eq(find(fs, places("w/n.md", "a-2.png")).map(|f| f.0), Some("w/attachments/a-2.png"))
+}
+
+test "putting them in, and taking them out" {
+    let at = |s: Str, i: Int| edit.Draft { text: s, from: i, to: i }
+    assert_eq(put(at("", 0), ["a"]), at("![](a)\n\n", 8))
+    assert_eq(put(at("x y", 1), ["a", "b"]), at("x\n\n![](a)\n\n![](b)\n\n y", 19))
+    assert_eq(put(at("x\n\n\n\ny", 3), ["a"]), at("x\n\n![](a)\n\ny", 9))
+    assert_eq(typed(at("x ![](a.png) y", 12), at("x ![](a.png y", 11)), Some(at("x  y", 2)))
+    assert_eq(typed(at("x ![](a.png) y", 2), at("x [](a.png) y", 2)), Some(at("x  y", 2)))
+    assert_eq(typed(at("x ![](a.png) y", 14), at("x ![](a.png) ", 13)), None)
+}

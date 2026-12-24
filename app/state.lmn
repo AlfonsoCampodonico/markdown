@@ -2,6 +2,7 @@
 //
 // Nothing here touches the disk: what has to be written goes in `orders`, for
 // app/disk.lmn, and what waits for the person or the clipboard in `tasks`.
+use app/album
 use app/badge
 use app/desk
 use app/disk
@@ -12,6 +13,8 @@ use md/blocks
 use page/fonts
 use page/form
 use page/layout
+use path
+use ui
 
 pub enum Mode {
     // written on as it looks
@@ -42,6 +45,31 @@ pub enum Task {
     Reopen(Str),
     // for the program that opened the window
     Tell(desk.Say),
+    // pictures to read, in the open folder at this path
+    Look(Str, List[Want]),
+    // files to keep beside the note at this path, in the open folder at that:
+    // some that were given, or one that the person picks
+    Attach(Place, List[ui.File]),
+    Choose(Place),
+    // the pictures of a note that goes in another open folder
+    Bring(Str, Str, List[(List[Str], Str)]),
+    Forget(ui.Photo),
+}
+
+// A picture to read: what it is called here, where it may be, and which file
+// was read before.
+pub struct Want {
+    pub key: Str,
+    pub places: List[Str],
+    pub had: Str,
+}
+
+// A note: the open folder that has it, the folder it is in there, and its path
+// here.
+pub struct Place {
+    pub home: Str,
+    pub dir: Str,
+    pub note: Str,
 }
 
 pub struct App {
@@ -69,7 +97,12 @@ pub struct App {
     pub words: Int,
     // how the text looks when it is written on its page, and what for
     pub form: form.Form,
-    formed: Option[(Str, Int, Int, Float)],
+    formed: Option[(Str, Int, Int, Float, Map[Str, ui.Photo])],
+    // the pictures that were asked for, by the folder of their note and what it
+    // calls them: each once it was read, and which file that was
+    album: Map[Str, (Option[ui.Photo], Str)],
+    // whether their files are to be looked at again
+    stale: Bool,
     pub back: List[Str],
     pub forward: List[Str],
     // the notes that were open last, in the order they came
@@ -129,6 +162,8 @@ pub fn launch(v: vault.Vault, f: fonts.Fonts) -> App {
         words: 0,
         form: form.none(),
         formed: None,
+        album: map(),
+        stale: true,
         back: [],
         forward: [],
         recent: [],
@@ -347,14 +382,97 @@ pub fn page_width(self: App) -> Float { self.size * 46.0 }
 // Whether a page is drawn of the text.
 fn is_drawn(self: App) -> Bool { self.mode == Both || self.mode == Reading }
 
+// ---------- pictures ----------
+
+// Those of the open note that were read, by what it calls them.
+fn photos(self: App) -> Map[Str, ui.Photo] {
+    let mut out: Map[Str, ui.Photo] = map()
+    let Some(p) = self.open else { return out }
+    for s in album.sights(self.text()) {
+        if let Some((Some(photo), _)) = self.album.get(key(p, s.url)) { out[s.url] = photo }
+    }
+    out
+}
+
+fn key(note: Str, url: Str) -> Str { "{vault.folder(note)}\n{url}" }
+
+// Where a note is on the disk, if that is known.
+fn place_of(self: App, p: Str) -> Option[Place] {
+    let whole = self.whole(p)
+    let h = self.homes.find(|h| whole.starts_with("{h.path}/"))?
+    Some(Place { home: h.path, dir: vault.folder(whole.slice(h.path.len() + 1, whole.len())), note: p })
+}
+
+// Asks for the open note's pictures: those that are new in it, and when it was
+// just opened all of them, since their files may be others by now.
+pub fn look(mut self: App) {
+    let all = self.stale
+    self.stale = false
+    let Some(p) = self.open else { return }
+    let Some(at) = self.place_of(p) else { return }
+    let mut wants: List[Want] = []
+    for url in album.sights(self.text()).map(|s| s.url).distinct() {
+        let k = key(p, url)
+        let had = self.album.get(k)
+        if had.is_some() && !all { continue }
+        if had.is_none() { self.album[k] = (None, "") }
+        wants.push(Want { key: k, places: album.places(vault.within(at.dir, "note.md"), url), had: had.map(|h| h.1) ?? "" })
+    }
+    if !wants.is_empty() { self.tasks.push(Look(at.home, wants)) }
+}
+
+// A picture that was read, or None when it is not there.
+pub fn show(mut self: App, k: Str, photo: Option[ui.Photo], file: Str) {
+    if let Some((Some(old), _)) = self.album.get(k) { self.tasks.push(Forget(old)) }
+    self.album[k] = (photo, file)
+    // those of notes that were open before are read again when they are needed
+    if self.album.len() > 40 && let Some(p) = self.open {
+        let mine = album.sights(self.text()).map(|s| key(p, s.url))
+        for (other, (had, _)) in self.album.entries() {
+            if mine.contains(other) { continue }
+            if let Some(old) = had { self.tasks.push(Forget(old)) }
+            self.album.remove(other)
+        }
+    }
+    self.set()
+}
+
+// Has files kept beside the open note, to show them where the caret is: one
+// that the person picks, or these.
+pub fn attach(mut self: App, files: Option[List[ui.File]]) {
+    let Some(at) = self.open.flat_map(|p| self.place_of(p)) else { return }
+    self.tasks.push(match files {
+        Some(all) => Attach(at, all),
+        None => Choose(at),
+    })
+}
+
+// Files that were kept for a note, by their paths from it.
+pub fn attached(mut self: App, note: Str, files: List[Str]) {
+    if files.is_empty() { return }
+    // the same name may have been looked for before
+    for f in files { self.album.remove(key(note, f)) }
+    if self.open == Some(note) {
+        self.write(album.put(self.draft(), files))
+    } else if let Some(s) = self.vault.text_of(note) {
+        self.save(note, album.put(edit.Draft { text: s, from: s.len(), to: s.len() }, files).text)
+    }
+}
+
+// Selects a picture, and goes in its Markdown when it was selected already.
+pub fn hold(mut self: App, from: Int, to: Int) {
+    (self.from, self.to) = if (self.from, self.to) == (from, to) { (from + 2, from + 2) } else { (from, to) }
+}
+
 // Has the text look as it is now, when it is written on its page.
 pub fn shape(mut self: App) {
     if self.mode != Paged { return }
     let text = self.text()
-    let of = Some((text, self.from, self.to, self.size))
+    let photos = self.photos()
+    let of = Some((text, self.from, self.to, self.size, photos))
     if self.formed == of { return }
     let doc = blocks.parse(text)
-    self.form = form.form(layout.Paper { fonts: self.fonts, size: self.size, refs: doc.refs }, doc, text, self.from, self.to, self.page_width())
+    self.form = form.form(layout.Paper { fonts: self.fonts, size: self.size, refs: doc.refs, photos }, doc, text, self.from, self.to, self.page_width())
     self.formed = of
 }
 
@@ -362,7 +480,7 @@ pub fn shape(mut self: App) {
 pub fn set(mut self: App) {
     if self.width == 0.0 || !self.is_drawn() { return }
     let doc = blocks.parse(self.text())
-    let p = layout.Paper { fonts: self.fonts, size: self.size, refs: doc.refs }
+    let p = layout.Paper { fonts: self.fonts, size: self.size, refs: doc.refs, photos: self.photos() }
     self.page = layout.page(p, doc, self.measure(), self.page)
     self.scroll_to(self.scroll)
 }
@@ -385,7 +503,7 @@ pub fn set_tail(mut self: App) {
         }
     }
     let doc = blocks.parse("\n" + s)
-    self.tail = layout.page(layout.Paper { fonts: self.fonts, size: self.size * 0.95, refs: map() }, doc, self.measure(), self.tail)
+    self.tail = layout.page(layout.Paper { fonts: self.fonts, size: self.size * 0.95, refs: map(), photos: map() }, doc, self.measure(), self.tail)
 }
 
 fn line_of(s: Str, at: Int) -> Int { s.slice(0, at).bytes().count(|b| b == 10) }
@@ -405,6 +523,7 @@ pub fn follow(mut self: App) {
 fn go(mut self: App, p: Str) {
     if self.open != Some(p) {
         self.open = Some(p)
+        self.stale = true
         // where the text of a heading starts, past its signs
         let s = self.text()
         let from = badge.text_at(s)
@@ -611,6 +730,10 @@ pub fn move(mut self: App, from: Str, to: Str) -> Bool {
     self.make_dirs(vault.folder(to))
     let under = "{from}/"
     let moved = |p: Str| if p == from { to } else if p.starts_with(under) { to + p.slice(from.len(), p.len()) } else { p }
+    if far && let Some(a) = self.place_of(from) && let Some(b) = self.place_of(to) {
+        let kept = album.sights(self.vault.text_of(from) ?? "").map(|s| (album.places(vault.within(a.dir, "note.md"), s.url), path.clean(vault.within(b.dir, s.url.replace("%20", " "))))).filter(|f| !f.1.starts_with("..") && !f.1.starts_with("/"))
+        if !kept.is_empty() { self.tasks.push(Bring(a.home, b.home, kept)) }
+    }
     // the links first, while every note is where it was
     for n in self.vault.relinked(moved) { self.save(n.path, n.text) }
     self.orders.push(if far { disk.Discard(from) } else { disk.Move(from, to) })
@@ -630,6 +753,7 @@ pub fn move(mut self: App, from: Str, to: Str) -> Bool {
     self.folder = moved(self.folder)
     if let Some(p) = self.open && moved(p) != p {
         self.open = Some(moved(p))
+        self.stale = true
         self.folder = vault.folder(moved(p))
         self.reveal(self.folder)
         self.set()

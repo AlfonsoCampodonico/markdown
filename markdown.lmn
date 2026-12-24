@@ -10,6 +10,7 @@
 // `folder=1=DIR`, `folder=2=DIR` and so on. Those that were open before are
 // `folder=was0=DIR`, `folder=was1=DIR`, so that the window can go back to one.
 // Any other it gets from the person, who picks it while the window is there.
+use app/album
 use app/desk
 use app/disk
 use app/mcp
@@ -17,9 +18,10 @@ use app/state
 use app/vault
 use app/window
 use page/fonts
+use time
 use ui
 
-fn version() -> Str { "0.4.0" }
+fn version() -> Str { "0.5.0" }
 
 // The app's own font, for notes and for code.
 fn letters() -> List[Bytes] {
@@ -81,9 +83,70 @@ fn perform(own: Ui, known: List[(Str, Fs)], t: state.Task) -> Result[Option[wind
             f.write(text)?
             Ok(None)
         },
-        // the step says these at once
-        state.Tell(_) => Ok(None),
+        state.Choose(at) => {
+            let Some(f) = ui.open_file(own, "Add a picture", album.kinds())? else { return Ok(None) }
+            Ok(Some(window.Picked(at, f)))
+        },
+        // the step says these at once, and `picture` does the others
+        _ => Ok(None),
     }
+}
+
+// Makes a folder, with those above it.
+fn folders(fs: Fs, dir: Str) -> Result[(), IoError] {
+    if dir == "" || fs.is_dir(dir) { return Ok(()) }
+    folders(fs, vault.folder(dir))?
+    fs.make_dir(dir)
+}
+
+// Does what is about pictures, which waits for nobody but the disk, and tells the
+// window of each.
+fn picture(own: Ui, clock: Clock, known: List[(Str, Fs)], t: state.Task, say: fn(window.Msg) -> ()) -> Result[(), IoError] {
+    let disk = |path: Str| match known.find(|k| k.0 == path) {
+        Some((_, fs)) => fs,
+        None => own.folder(path),
+    }
+    match t {
+        state.Look(home, wants) => {
+            let fs = disk(home)
+            for w in wants {
+                let Some((p, file)) = album.find(fs, w.places) else {
+                    if w.had != "" { say(window.Shown(w.key, None, "")) }
+                    continue
+                }
+                if file == w.had { continue }
+                // one that can't be read is shown by its name
+                let photo = match fs.read(p) {
+                    Ok(b) => ui.photo(own, b.to_bytes()).ok(),
+                    Err(_) => None,
+                }
+                say(window.Shown(w.key, photo, file))
+            }
+        },
+        state.Attach(at, files) => {
+            let fs = disk(at.home)
+            let now = clock.now_ms()
+            let zone = time.local_zone(clock) ?? time.utc()
+            let mut kept: List[Str] = []
+            for f in files {
+                defer f.close()
+                kept.push(album.keep(fs, at.dir, album.named(f.name(), time.format_in(now, zone, "%Y%m%d-%H%M%S")), f.read_bytes()?)?)
+            }
+            say(window.Kept(at.note, kept))
+        },
+        state.Bring(from, to, files) => {
+            let (from, to) = (disk(from), disk(to))
+            for (places, p) in files {
+                let Some((had, _)) = album.find(from, places) else { continue }
+                if to.exists(p) { continue }
+                folders(to, vault.folder(p))?
+                to.write(p, from.read(had)?)?
+            }
+        },
+        state.Forget(photo) => ui.forget_photo(photo),
+        _ => {},
+    }
+    Ok(())
 }
 
 fn homes(root: Root, s: desk.Start) -> List[(Str, Fs)] {
@@ -128,6 +191,7 @@ fn main(root: Root) -> Result[(), IoError] {
     if first.vault.find(hello).is_some() { first.visit(hello) }
     (first.back, first.recent) = ([], first.open.map(|p| [p]) ?? [])
     first.begin(start)
+    first.look()
     first.shape()
     let seen = shared(first.seen())
     say(desk.Keep(seen.get()))
@@ -135,6 +199,8 @@ fn main(root: Root) -> Result[(), IoError] {
     let orders: Chan[disk.Order] = channel(256)
     let inbox: Chan[window.Msg] = channel(16)
     let tasks: Chan[state.Task] = channel(16)
+    // apart, so that they don't wait for a dialog
+    let pictures: Chan[state.Task] = channel(256)
     let closed: Chan[()] = channel(0)
     let kept: Shared[Result[(), IoError]] = shared(Ok(()))
     let end: Shared[Result[(), IoError]] = shared(Ok(()))
@@ -157,14 +223,21 @@ fn main(root: Root) -> Result[(), IoError] {
                     }
                 }
             })
+            g.go(|| {
+                while let Some(t) = pictures.recv() {
+                    if let Err(e) = picture(root.ui, clock, known, t, |m| inbox.send(m)) { inbox.send(window.Told("{e}")) }
+                }
+            })
+            let send = |t: state.Task| match t {
+                state.Tell(s) => say(s),
+                state.Look(_, _) | state.Attach(_, _) | state.Bring(_, _, _) | state.Forget(_) => pictures.send(t),
+                _ => tasks.send(t),
+            }
+            for t in first.tasks { send(t) }
+            first.tasks = []
             let step = |mut a: state.App, m: window.Msg| {
                 window.step(mut a, m)
-                for t in a.tasks {
-                    match t {
-                        state.Tell(s) => say(s),
-                        _ => tasks.send(t),
-                    }
-                }
+                for t in a.tasks { send(t) }
                 a.tasks = []
                 for o in a.orders { orders.send(o) }
                 a.orders = []

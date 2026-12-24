@@ -15,6 +15,8 @@ pub enum Target {
     Tag(Str),
     // the box to tick on this line, counted from the chunk's first
     Toggle(Int),
+    // a picture, by the end of its Markdown
+    Sight(Int),
 }
 
 pub struct Hit {
@@ -38,6 +40,8 @@ pub struct Paper {
     pub fonts: fonts.Fonts,
     pub size: Float,
     pub refs: Map[Str, Str],
+    // the note's pictures, by what it calls them
+    pub photos: Map[Str, ui.Photo],
 }
 
 // How a run of text looks.
@@ -126,13 +130,64 @@ fn bits(p: Paper, spans: List[inline.Span], at: Pen, width: Float, mut out: List
             inline.Wiki(note, heading, shown) => text(p, shown, { at with ink: ui.Blue, to: Some(Note(note, heading)) }, width, mut out),
             inline.Tag(t) => text(p, "#{t}", { at with ink: ui.Faint, to: Some(Tag(t)) }, width, mut out),
             inline.Picture(url, shown) => {
-                let to = link(url)
-                text(p, "▣\u{a0}" + shown, { at with ink: ui.Faint, ground: Some(tint()), to: Some(to) }, width, mut out)
+                match shot(p, url, shown, width) {
+                    Some(b) => out.push(Piece(b, { at with ground: None, struck: false })),
+                    None => {
+                        let to = if is_file(url) { None } else { Some(link(url)) }
+                        text(p, "▣\u{a0}" + called(url, shown), { at with ink: ui.Faint, ground: Some(tint()), to: to }, width, mut out)
+                    },
+                }
             },
             inline.Break => out.push(End),
         }
     }
 }
+
+// ---------- pictures ----------
+
+// The width a picture is asked to have, as in `![A cat|300](cat.png)`, and its
+// words without that.
+fn asked(shown: Str) -> (Option[Float], Str) {
+    let (words, last) = match shown.last_index_of("|") {
+        Some(i) => (shown.slice(0, i), shown.slice(i + 1, shown.len())),
+        None => ("", shown),
+    }
+    // `300x200` too, whose height follows the picture
+    match last.trim().split("x").first().flat_map(|n| n.parse_int()) {
+        Some(n) if n > 0 => (Some(n.to_float()), words),
+        _ => (None, shown),
+    }
+}
+
+// What stands for one that can't be shown.
+pub fn called(url: Str, shown: Str) -> Str {
+    let words = asked(shown).1.trim()
+    if words == "" { url } else { words }
+}
+
+// A picture as wide as it is or as is asked, but no wider than there is room;
+// one that is tall by itself is no taller than that either.
+pub fn shot(p: Paper, url: Str, shown: Str, room: Float) -> Option[marks.Box] {
+    let photo = p.photos.get(url.trim())?
+    if photo.width <= 0.0 || photo.height <= 0.0 { return None }
+    let tall = photo.height / photo.width
+    let w = match asked(shown).0 {
+        Some(w) => marks.smaller(w, room),
+        None => marks.smaller(marks.smaller(photo.width, room), room / tall),
+    }
+    Some(marks.Box { width: w, up: w * tall, down: 0.0, marks: [marks.Shot(0.0, -w * tall, w, w * tall, photo)] })
+}
+
+// The same words on a patch, in one line.
+pub fn chip(p: Paper, words: Str, size: Float) -> marks.Box {
+    let short = if words.chars().len() > 48 { words.chars().take(47).join("") + "…" } else { words }
+    let at = { pen(p) with size: size, ink: ui.Faint }
+    let b = glyphs(p, "▣ {short}", at)
+    let pad = size * 0.3
+    { b with width: b.width + pad * 2.0, up: size * 0.95, down: size * 0.35, marks: [marks.Patch(0.0, -size * 0.95, b.width + pad * 2.0, size * 1.3, tint())] + b.marks.map(|m| marks.moved(m, pad, 0.0)) }
+}
+
+fn is_file(url: Str) -> Bool { !is_web(url) && !url.ends_with(".md") }
 
 fn is_web(url: Str) -> Bool { url.contains("://") || url.starts_with("mailto:") || url.starts_with("tel:") }
 
@@ -528,10 +583,11 @@ pub struct Page {
     width: Float,
     size: Float,
     refs: Map[Str, Str],
+    photos: Map[Str, ui.Photo],
     made: Map[Str, Slab],
 }
 
-pub fn blank() -> Page { Page { slabs: [], height: 0.0, width: 0.0, size: 0.0, refs: map(), made: map() } }
+pub fn blank() -> Page { Page { slabs: [], height: 0.0, width: 0.0, size: 0.0, refs: map(), photos: map(), made: map() } }
 
 fn slab(p: Paper, b: blocks.Block, width: Float) -> Slab {
     let one = block(p, b, pen(p), width, 0)
@@ -549,7 +605,7 @@ fn slab(p: Paper, b: blocks.Block, width: Float) -> Slab {
 
 // Lays out a note. What `before` has of the same text and width is kept.
 pub fn page(p: Paper, doc: blocks.Doc, width: Float, before: Page) -> Page {
-    let same = before.width == width && before.size == p.size && before.refs == p.refs
+    let same = before.width == width && before.size == p.size && before.refs == p.refs && before.photos == p.photos
     let mut made: Map[Str, Slab] = map()
     let mut out: List[Placed] = []
     let mut y = 0.0
@@ -560,7 +616,7 @@ pub fn page(p: Paper, doc: blocks.Doc, width: Float, before: Page) -> Page {
         out.push(Placed { y, line: c.line, end: c.end, slab: one })
         y = y + one.height
     }
-    Page { slabs: out, height: y, width, size: p.size, refs: p.refs, made }
+    Page { slabs: out, height: y, width, size: p.size, refs: p.refs, photos: p.photos, made }
 }
 
 // The slab whose lines hold this one, or the last before it.
@@ -578,11 +634,11 @@ pub fn hit(self: Page, x: Float, y: Float) -> Option[(Target, Int)] {
 
 fn sheet(s: Str, width: Float) -> Page {
     let doc = blocks.parse(s)
-    page(Paper { fonts: fonts.load(), size: 15.0, refs: doc.refs }, doc, width, blank())
+    page(Paper { fonts: fonts.load(), size: 15.0, refs: doc.refs, photos: map() }, doc, width, blank())
 }
 
 fn one(s: Str, width: Float) -> Flow {
-    let p = Paper { fonts: fonts.load(), size: 15.0, refs: map() }
+    let p = Paper { fonts: fonts.load(), size: 15.0, refs: map(), photos: map() }
     block(p, blocks.parse(s).chunks[0].block, pen(p), width, 0)
 }
 
@@ -609,7 +665,7 @@ test "lines break between words" {
 test "nothing goes past the page's edge" {
     let width = 300.0
     let doc = "# A long heading that has to go on over two lines\n\n| a | b |\n|---|---|\n| many words in this one cell of the table | `code_that_is_long_and_has_no_space` |\n\n- [ ] item one with quite some words in it to break\n  1. inner\n\n> quote `code` goes on and on until the line is full"
-    let p = Paper { fonts: fonts.load(), size: 15.0, refs: map() }
+    let p = Paper { fonts: fonts.load(), size: 15.0, refs: map(), photos: map() }
     for c in blocks.parse(doc).chunks {
         for m in block(p, c.block, pen(p), width, 0).marks {
             if let marks.Glyphs(x, _, s, size, look, _) = m { assert(x >= 0.0 && x + p.fonts.width(s, size, look) <= width + 1.0) }
@@ -627,8 +683,23 @@ test "what is clicked" {
 test "a block that did not change is kept" {
     let first = sheet("one\n\ntwo", 200.0)
     let doc = blocks.parse("zero\n\none\n\ntwo")
-    let next = page(Paper { fonts: fonts.load(), size: 15.0, refs: map() }, doc, 200.0, first)
+    let next = page(Paper { fonts: fonts.load(), size: 15.0, refs: map(), photos: map() }, doc, 200.0, first)
     assert_eq(next.slabs.map(|s| s.line), [0, 2, 4])
     assert_eq(next.slabs[1].slab, first.slabs[0].slab)
     assert_eq(next.at_line(3).map(|s| s.line), Some(2))
+}
+
+test "pictures" {
+    let photos = map([("a.png", ui.no_photo(800.0, 400.0)), ("b.png", ui.no_photo(100.0, 400.0))])
+    let p = Paper { fonts: fonts.load(), size: 15.0, refs: map(), photos }
+    let size = |url: Str, shown: Str| shot(p, url, shown, 300.0).map(|b| (b.width, b.up))
+    assert_eq((size("a.png", ""), size("a.png", "x|100"), size("a.png", "200x9"), size("c.png", "")), (Some((300.0, 150.0)), Some((100.0, 50.0)), Some((200.0, 100.0)), None))
+    // no taller than wide, unless that is asked for
+    assert_eq((size("b.png", ""), size("b.png", "|100")), (Some((75.0, 300.0)), Some((100.0, 400.0))))
+    assert_eq((called("a.png", "A cat|300"), called("a.png", "300"), called("a.png", "")), ("A cat", "a.png", "a.png"))
+    let one = page(p, blocks.parse("x ![](a.png) y"), 300.0, blank())
+    assert(one.height > 150.0)
+    // it comes when its file was read
+    let before = page({ p with photos: map() }, blocks.parse("![](a.png)"), 300.0, blank())
+    assert(page(p, blocks.parse("![](a.png)"), 300.0, before).height > before.height)
 }

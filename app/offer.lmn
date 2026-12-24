@@ -75,6 +75,7 @@ fn kinds() -> List[(Offer, Str)] {
         of(ui.Link, "Link to a note", "[[", Text("[[", 2), "page"),
         of(ui.Code, "Code block", "```", Command("code-block"), ""),
         of(ui.Sum, "Formula", "$$", Command("formula-block"), "math latex equation"),
+        of(ui.Landscape, "Picture", "![]", Command("picture"), "image photo"),
         of(ui.Table, "Table", "|", Text("| Name | Value |\n|------|-------|\n|      |       |", 2), ""),
         of(ui.Info, "Callout", "> [!note]", Text("> [!note] ", 10), "tip warning box"),
         of(ui.Minus, "Divider", "---", Text("---\n", 4), "line rule"),
@@ -124,7 +125,7 @@ test "where a part goes" {
 test "what is offered" {
     let none = vault.Vault { notes: [], folders: [], roots: [] }
     let named = |s: Str| offers(Ask { sign: Slash, at: 0, words: s }, none, [], None).map(|o| o.name)
-    assert_eq(named("").len(), 13)
+    assert_eq(named("").len(), 14)
     assert_eq(named("head"), ["Heading 1", "Heading 2", "Heading 3"])
     assert_eq((named("do"), named("math"), named("zz")), (["To-do"], ["Formula"], []))
     let v = { none with notes: ["Home/A tea.md", "Rum.md", "Steam.md", "Work/Tea time.md"].map(|p| vault.Note { path: p, text: "" }) }

@@ -1,5 +1,6 @@
 // The window: the folder tree, the text and its page, the menus, and what
 // each of them does.
+use app/album
 use app/badge
 use app/desk
 use app/disk
@@ -44,6 +45,13 @@ pub enum Msg {
     // from the disk and the tasks: of one of the open folders, by its name
     News(Str, disk.News),
     Imported(Str, Str),
+    // files that were pasted or dropped in the text, and once they are kept, for
+    // which note and where
+    Given(List[ui.File]),
+    Picked(state.Place, ui.File),
+    Kept(Str, List[Str]),
+    // a picture that was read, and which file it is
+    Shown(Str, Option[ui.Photo], Str),
     Told(Str),
 }
 
@@ -266,6 +274,7 @@ fn menus(a: state.App) -> List[ui.Menu[Msg]] {
             ui.Line,
             format("Link", if a.from < a.to { "K" } else { "" }, "link"),
             format("Link to a Note", "shift+K", "wiki"),
+            when(open && a.mode != state.Reading && known, item("Picture…", "", "picture")),
             ui.Line,
             format("Heading 1", "alt+1", "h1"),
             format("Heading 2", "alt+2", "h2"),
@@ -356,6 +365,8 @@ fn begin() -> Str { "Write, or type / for headings, lists and more" }
 fn marks(a: state.App) -> List[ui.Tool[Msg]] {
     if a.open.is_none() { return [] }
     let d = edit.Draft { text: a.text(), from: a.from, to: a.to }
+    // a picture has no words
+    if album.sights(d.text).any(|s| s.from == d.from && s.to == d.to) { return [] }
     // nothing is selected, so nobody sees it
     let any = a.from < a.to
     let line = |i: ui.Icon, name: Str, sign: Str, id: Str| ui.Mode(i, name, any && edit.is_started(d, sign), Do(id))
@@ -412,19 +423,20 @@ pub fn view(a: state.App) -> ui.Node[Msg] {
     }
     let title = a.open.map(|p| vault.title(p)) ?? "Limark"
     let under = (a.open.map(|p| vault.folder(p)) ?? "").replace("/", " / ")
-    ui.Titled(title, under, ui.Menus(menus(a), ui.Toolbar(tools(a), ui.Marks(marks(a), ui.Offers(a.offers().map(|o| ui.Counted(o.icon, o.name, o.hint)), |i| Take(i), Leave, named)))))
+    ui.Titled(title, under, ui.Menus(menus(a), ui.Toolbar(tools(a), ui.Marks(marks(a), ui.Offers(a.offers().map(|o| ui.Counted(o.icon, o.name, o.hint)), |i| Take(i), Leave, ui.Given(album.kinds(), |files| Given(files), named))))))
 }
 
 // ---------- what each message does ----------
 
 pub fn step(mut a: state.App, m: Msg) {
     act(mut a, m)
+    a.look()
     a.shape()
 }
 
 fn act(mut a: state.App, m: Msg) {
     match m {
-        Wrote(_, _, _) | Take(_) | Leave | News(_, _) | Told(_) => {},
+        Wrote(_, _, _) | Take(_) | Leave | News(_, _) | Told(_) | Shown(_, _, _) => {},
         _ => { a.typing = false },
     }
     match m {
@@ -472,9 +484,14 @@ fn act(mut a: state.App, m: Msg) {
             let d = edit.Draft { text: s, from, to }
             a.typing = s != a.text()
             if a.quiet >= 0 && offer.ask(s, to).map(|q| q.at) != Some(a.quiet) { a.quiet = -1 }
-            a.write(if a.mode == state.Paged { edit.typed_on_page(a.draft(), d) } else { edit.typed(a.draft(), d) })
+            a.write(if a.mode == state.Paged { album.typed(a.draft(), d) ?? edit.typed_on_page(a.draft(), d) } else { edit.typed(a.draft(), d) })
         },
-        Led(at) => if let Some((_, to)) = a.form.targets.find(|t| t.0 == at) { go_to(mut a, to, 0) },
+        Led(at) => if let Some((_, to)) = a.form.targets.find(|t| t.0 == at) {
+            match to {
+                layout.Sight(end) => a.hold(at, end),
+                _ => go_to(mut a, to, 0),
+            }
+        },
         Take(i) => if let Some(q) = a.asked() && let Some(o) = a.offers().get(i) { take(mut a, q, o.what) },
         Leave => if let Some(q) = a.asked() { a.quiet = q.at },
         Hear(what) => hear(mut a, what),
@@ -486,6 +503,13 @@ fn act(mut a: state.App, m: Msg) {
             let _ = a.make(a.vault.free(a.place(), vault.title(name)), s)
         },
         Told(s) => { a.told = s },
+        Given(files) => a.attach(Some(files)),
+        Picked(at, f) => a.tasks.push(state.Attach(at, [f])),
+        Kept(note, files) => {
+            a.told = ""
+            a.attached(note, files)
+        },
+        Shown(k, photo, file) => a.show(k, photo, file),
     }
 }
 
@@ -564,6 +588,7 @@ fn command(mut a: state.App, id: Str) {
         "connect-desktop" => a.tasks.push(state.Tell(desk.Connect("desktop"))),
         "connect-code" => a.tasks.push(state.Tell(desk.Connect("code"))),
         "connect-other" => a.tasks.push(state.Tell(desk.Connect("other"))),
+        "picture" => a.attach(None),
         "import" => a.tasks.push(state.Import),
         "export" => if let Some(p) = a.open { a.tasks.push(state.Export("{vault.title(p)}.md", a.text())) },
         "copy-link" | "rename" => if let Some(p) = a.open { on(mut a, p, id) },
@@ -615,6 +640,7 @@ fn go_to(mut a: state.App, to: layout.Target, first: Int) {
     match to {
         layout.Toggle(line) => a.toggle(first + line),
         layout.Note(name, heading) => a.follow_link(name, heading),
+        layout.Sight(_) => {},
         layout.Tag(t) => a.look_for("#{t}"),
         layout.Web(url) => {
             // the sandbox lets no other program be opened from here
@@ -896,4 +922,43 @@ test "what is offered at the caret" {
     // not where the caret only goes
     assert(t.write(text, "x /l\n[[b tea]]", 9, 9))
     assert(!t.take(Some("b tea")))
+}
+
+test "pictures in a note" {
+    let text = "The note’s text"
+    let mut t = opened_as("notes")
+    t.state.begin(desk.Start { homes: [desk.Home { name: "notes", path: "/me/notes", shared: false }], folders: [], shared: [], seen: None })
+    assert(t.menu("Page"))
+    assert(t.choose("work"))
+    assert(t.choose("b"))
+    assert(t.write(text, "# B\ntea", 7, 7))
+    assert(!t.give([("a.txt", "".to_bytes())]))
+    assert(t.give([("Cat 1.png", "".to_bytes())]))
+    let [state.Attach(at, files)] = t.state.tasks else { panic("not kept") }
+    assert_eq((at.home, at.dir, at.note, files.len()), ("/me/notes", "work", "notes/work/b.md", 1))
+    t.state.tasks = []
+    t.tell(Kept(at.note, ["attachments/Cat-1.png"]))
+    let s = "# B\ntea\n\n![](attachments/Cat-1.png)\n\n"
+    assert_eq((t.state.text(), t.state.to), (s, s.len()))
+    // it is read once
+    let [state.Look("/me/notes", [want])] = t.state.tasks else { panic("not read") }
+    assert_eq(want.places[0], "work/attachments/Cat-1.png")
+    t.state.tasks = []
+    t.tell(Shown(want.key, Some(ui.no_photo(60.0, 40.0)), "1"))
+    let shown = |a: state.App| a.form.looks.flat_map(|l| match l.shown {
+        ui.Instead(p, _) => [p.width],
+        _ => [],
+    })
+    assert_eq((shown(t.state), t.state.tasks.len()), ([62.0], 0))
+    // one press selects it, and the next shows how it is written
+    assert(t.press(text, 9))
+    assert_eq((t.state.from, t.state.to, shown(t.state)), (9, 35, [62.0]))
+    assert(t.press(text, 9))
+    assert_eq((t.state.from, t.state.to, shown(t.state)), (11, 11, []))
+    // it goes as one
+    assert(t.write(text, s, 35, 35))
+    assert(t.write(text, s.slice(0, 34) + "\n\n", 34, 34))
+    assert_eq(t.state.text(), "# B\ntea\n\n\n\n")
+    assert(t.menu("Picture…"))
+    assert_eq(t.state.tasks.len(), 1)
 }
