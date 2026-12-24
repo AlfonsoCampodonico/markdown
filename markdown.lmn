@@ -7,7 +7,9 @@
 //
 // Its notes are the Markdown files of the folder it is granted. START names the
 // folders when there are more: the first is `fs`, and the others are granted as
-// `folder=1=DIR`, `folder=2=DIR` and so on.
+// `folder=1=DIR`, `folder=2=DIR` and so on. Those that were open before are
+// `folder=was0=DIR`, `folder=was1=DIR`, so that the window can go back to one.
+// Any other it gets from the person, who picks it while the window is there.
 use app/desk
 use app/disk
 use app/mcp
@@ -17,7 +19,7 @@ use app/window
 use page/fonts
 use ui
 
-fn version() -> Str { "0.3.1" }
+fn version() -> Str { "0.4.0" }
 
 // The app's own font, for notes and for code.
 fn letters() -> List[Bytes] {
@@ -42,20 +44,39 @@ fn colours() -> List[(ui.Ink, ui.Ink, ui.Ink)] {
 
 fn welcome() -> List[(Str, Str)] { [("Welcome.md", embed("samples/Welcome.md")), ("Math.md", embed("samples/Math.md"))] }
 
+// Reads the notes of a folder that opens while the window is there.
+fn came(path: Str, file: Option[Str], fs: Fs) -> Result[Option[window.Msg], IoError] {
+    let v = vault.load(fs)?
+    Ok(Some(window.Came(path, file, v, disk.place("", fs, v))))
+}
+
 // Does what waits for the person or the clipboard, and says what came of it.
-fn perform(desk: Ui, t: state.Task) -> Result[Option[window.Msg], IoError] {
+// `known` has the folders that were granted, by where they are.
+fn perform(own: Ui, known: List[(Str, Fs)], t: state.Task) -> Result[Option[window.Msg], IoError] {
     match t {
+        state.Pick(open) => {
+            let Some(f) = ui.open_folder(own, "Open a folder of notes, or make a new one. A Markdown file opens the folder it is in.", ["md", "markdown"])? else { return Ok(None) }
+            if open.contains(f.path) { return came(f.path, f.file, f.fs) }
+            // before all in it is read
+            if let Some(why) = desk.refuse(f.path, open) { return Ok(Some(window.Told(why))) }
+            came(f.path, f.file, f.fs)
+        },
+        state.Reopen(path) => match known.find(|k| k.0 == path) {
+            Some((_, fs)) => came(path, None, fs),
+            // picked since the window opened
+            None => came(path, None, own.folder(path)),
+        },
         state.Copy(text) => {
-            ui.copy(desk, text)?
+            ui.copy(own, text)?
             Ok(None)
         },
         state.Import => {
-            let Some(f) = ui.open_file(desk, "Import a Markdown file", ["md", "markdown", "txt"])? else { return Ok(None) }
+            let Some(f) = ui.open_file(own, "Import a Markdown file", ["md", "markdown", "txt"])? else { return Ok(None) }
             defer f.close()
             Ok(Some(window.Imported(f.name(), f.read()?)))
         },
         state.Export(name, text) => {
-            let Some(f) = ui.save_file(desk, "Save a copy", name)? else { return Ok(None) }
+            let Some(f) = ui.save_file(own, "Save a copy", name)? else { return Ok(None) }
             defer f.close()
             f.write(text)?
             Ok(None)
@@ -65,44 +86,52 @@ fn perform(desk: Ui, t: state.Task) -> Result[Option[window.Msg], IoError] {
     }
 }
 
-fn homes(root: Root, s: desk.Start) -> vault.Homes {
-    if s.homes.len() < 2 { return vault.Homes { all: [("", root.fs)] } }
-    vault.Homes { all: s.homes.with_index().map(|h| (h.1.name, if h.0 == 0 { root.fs } else { root.folder("{h.0}") })) }
+fn homes(root: Root, s: desk.Start) -> List[(Str, Fs)] {
+    s.homes.with_index().map(|h| (h.1.name, if h.0 == 0 { root.fs } else { root.folder("{h.0}") }))
 }
 
 fn main(root: Root) -> Result[(), IoError] {
     let clock = root.clock
     let args = root.args()
-    let start = desk.start(args.get(1) ?? "")
-    let homes = homes(root, start)
+    let mut start = desk.start(args.get(1) ?? "")
     if args.first() == Some("mcp") {
-        mcp.serve(root.stdin, root.stdout, version(), homes)
+        // one folder alone needs no name before its paths
+        mcp.serve(root.stdin, root.stdout, version(), vault.Homes { all: if start.homes.len() < 2 { [("", root.fs)] } else { homes(root, start) } })
         return Ok(())
     }
+    // whether mac/launch.m hears what is said
+    let heard = !start.homes.is_empty()
+    if !heard {
+        let path = root.fs.full_path("")?
+        start = { start with homes: [desk.Home { name: desk.called(path, []), path, shared: false }] }
+    }
+    let homes = homes(root, start)
     ui.code_font(root.ui, letters())?
     ui.palette(root.ui, colours())?
     let say = |s: desk.Say| {
-        root.stdout.print(desk.line(s))
+        if heard { root.stdout.print(desk.line(s)) }
     }
     let mut each: List[(Str, vault.Vault)] = []
     let mut kept_in: List[disk.Place] = []
-    for (name, fs) in homes.all {
+    for (name, fs) in homes {
         let mut notes = vault.load(fs)?
         // an empty folder on its own gets two notes that show what there is
-        if homes.all.len() == 1 && notes.notes.is_empty() && notes.folders.is_empty() {
+        if homes.len() == 1 && notes.notes.is_empty() && notes.folders.is_empty() {
             for (p, text) in welcome() { disk.write(fs, p, text)? }
             notes = vault.load(fs)?
         }
         each.push((name, notes))
-        kept_in.push(disk.Place { name, fs, keeper: disk.keeper(fs, notes) })
+        kept_in.push(disk.place(name, fs, notes))
     }
     let mut first = state.launch(vault.together(each), fonts.load())
-    if first.vault.find("Welcome.md").is_some() { first.visit("Welcome.md") }
+    let hello = vault.within(start.homes[0].name, "Welcome.md")
+    if first.vault.find(hello).is_some() { first.visit(hello) }
     (first.back, first.recent) = ([], first.open.map(|p| [p]) ?? [])
     first.begin(start)
     first.shape()
     let seen = shared(first.seen())
-    if !start.homes.is_empty() { say(desk.Keep(seen.get())) }
+    say(desk.Keep(seen.get()))
+    let known = start.homes.with_index().map(|h| (h.1.path, homes[h.0].1)) + start.folders.with_index().map(|f| (f.1, root.folder("was{f.0}")))
     let orders: Chan[disk.Order] = channel(256)
     let inbox: Chan[window.Msg] = channel(16)
     let tasks: Chan[state.Task] = channel(16)
@@ -121,7 +150,7 @@ fn main(root: Root) -> Result[(), IoError] {
         let _ = group g until closed.recv() {
             g.go(|| {
                 while let Some(t) = tasks.recv() {
-                    match perform(root.ui, t) {
+                    match perform(root.ui, known, t) {
                         Ok(Some(m)) => inbox.send(m),
                         Ok(None) => {},
                         Err(e) => inbox.send(window.Told("{e}")),
@@ -139,7 +168,7 @@ fn main(root: Root) -> Result[(), IoError] {
                 a.tasks = []
                 for o in a.orders { orders.send(o) }
                 a.orders = []
-                if !start.homes.is_empty() && a.seen() != seen.get() {
+                if a.seen() != seen.get() {
                     seen.set(a.seen())
                     say(desk.Keep(a.seen()))
                 }

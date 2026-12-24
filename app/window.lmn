@@ -17,12 +17,17 @@ use ui
 pub enum Msg {
     // a command by its name
     Do(Str),
-    // a note, and a folder elsewhere
+    // the same for a note or a folder of the sidebar, by its path
+    On(Str, Str),
+    // a note, and a folder that was open before
     Visit(Str),
     Go(Str),
     // one of the open folders, by its whole path
     Close(Str),
     Share(Str),
+    // a folder that opens: where it is, the note in it that was pointed at, its
+    // notes, and where they are kept
+    Came(Str, Option[Str], vault.Vault, disk.Place),
     Pick(Int),
     Search(Str),
     Wrote(Str, Int, Int),
@@ -36,8 +41,7 @@ pub enum Msg {
     Hear(ui.Input),
     // the name written in the sidebar, or None
     Named(Option[Str]),
-    // from the disk and the tasks
-    // of one of the open folders, by its name, or of the only one
+    // from the disk and the tasks: of one of the open folders, by its name
     News(Str, disk.News),
     Imported(Str, Str),
     Told(Str),
@@ -58,34 +62,32 @@ enum Kind {
     // makes a note, and opens a folder beside the others
     New,
     Add,
-    // the words over what follows, and a note under `Favorites`
+    // the words over the favorites, and one of them
     Over,
     Favorite,
-    // the line over the notes that were open last, and one of them
-    Lately,
-    Late,
+    // an open folder's name over what is in it, and what makes the first note
+    // there
+    Home,
+    First,
 }
 
 fn rows(a: state.App) -> List[Row] {
     if a.search.trim() != "" { return a.found.map(|f| Row { kind: Note, path: f.path, depth: 0 }) }
     let mut out = [Row { kind: New, path: "", depth: 0 }]
-    if a.recent.len() > 1 {
-        out.push(Row { kind: Lately, path: "", depth: 1 })
-        if a.lately {
-            for p in a.recent { out.push(Row { kind: Late, path: p, depth: 2 }) }
-        }
-    }
     let over = |s: Str| Row { kind: Over, path: s, depth: 0 }
     let liked = a.favorites.filter(|p| a.vault.find(p).is_some())
     if !liked.is_empty() { out = out + [over("Favorites")] + liked.map(|p| Row { kind: Favorite, path: p, depth: 1 }) }
     // each open folder has what is in it under its name
     if a.vault.roots.is_empty() {
-        out.push(over(a.homes.first()?.name ?? "Notes"))
+        out.push(over("Notes"))
         level(a, "", 1, mut out)
     } else {
         for r in a.vault.roots {
-            out.push(over(r))
+            out.push(Row { kind: Home, path: r, depth: 0 })
+            if a.folded.contains(r) { continue }
+            let before = out.len()
             level(a, r, 1, mut out)
+            if out.len() == before { out.push(Row { kind: First, path: r, depth: 1 }) }
         }
     }
     if !a.homes.is_empty() { out.push(Row { kind: Add, path: "", depth: 0 }) }
@@ -111,10 +113,39 @@ fn places(a: state.App) -> List[ui.Place] {
         New => ui.Counted(ui.Compose, "New note", "⌘N"),
         Add => ui.Place(ui.Plus, "Add a folder"),
         Over => ui.Section(r.path),
-        Folder => ui.Under(r.depth, ui.Fold(a.shown.get(r.path) == Some(true), ui.Place(ui.Folder, desk.name(r.path)))),
-        Lately => ui.Under(r.depth, ui.Fold(a.lately, ui.Place(ui.Clock, "Recent"))),
-        Note | Late | Favorite => ui.Under(r.depth, badge.place(vault.title(r.path), a.vault.text_of(r.path) ?? "")),
+        Home => ui.WithMenu(ui.Fold(!a.folded.contains(r.path), ui.Section(r.path))),
+        First => ui.Under(r.depth, ui.Place(ui.Plus, "Add a note")),
+        Folder => ui.WithMenu(ui.Under(r.depth, ui.Fold(a.shown.get(r.path) == Some(true), ui.Place(ui.Folder, desk.name(r.path))))),
+        Note | Favorite => ui.WithMenu(ui.Under(r.depth, badge.place(vault.title(r.path), a.vault.text_of(r.path) ?? ""))),
     })
+}
+
+// What is done to a line of the sidebar.
+fn own_menu(a: state.App, i: Int) -> List[ui.Entry[Msg]] {
+    let Some(r) = rows(a).get(i) else { return [] }
+    let on = |name: Str, id: Str| ui.Item(name, "", On(r.path, id))
+    match r.kind {
+        Home => {
+            let Some(h) = a.homes.find(|h| h.name == r.path) else { return [on("New Note", "new"), on("New Folder", "new-folder")] }
+            [
+                on("New Note", "new"),
+                on("New Folder", "new-folder"),
+                ui.Line,
+                ui.Tick("Share with Assistants", "", h.shared, Share(h.path)),
+                ui.Line,
+                when(a.homes.len() > 1, ui.Item("Close “{h.name}”", "", Close(h.path))),
+            ]
+        },
+        Folder => [on("New Note", "new"), on("New Folder", "new-folder"), ui.Line, on("Rename", "rename"), on("Delete", "delete")],
+        Note | Favorite => [
+            ui.Tick("Favorite", "", a.favorites.contains(r.path), On(r.path, "favorite")),
+            on("Copy Link", "copy-link"),
+            ui.Line,
+            on("Rename", "rename"),
+            on("Delete", "delete"),
+        ],
+        _ => [],
+    }
 }
 
 // Where a note or a folder is in the tree.
@@ -132,7 +163,7 @@ fn board(a: state.App) -> ui.Board {
     let mut out: List[ui.Shape] = []
     if a.open.is_none() {
         out.push(ui.Words(a.width / 2.0, a.height / 2.0 - 12.0, "No notes yet", 17.0, ui.Around, ui.Faint))
-        out.push(ui.Words(a.width / 2.0, a.height / 2.0 + 14.0, "⌘N makes the first one, and ⌘O opens another folder.", 13.0, ui.Around, ui.Faint))
+        out.push(ui.Words(a.width / 2.0, a.height / 2.0 + 14.0, "⌘N makes the first one, and ⌘O opens a folder.", 13.0, ui.Around, ui.Faint))
         return ui.board(out)
     }
     let x = a.left() - 2.0
@@ -160,7 +191,9 @@ fn board(a: state.App) -> ui.Board {
 }
 
 // How long the note is.
-fn said(a: state.App) -> Str { if a.words == 1 { "1 word" } else { "{a.words} words" } }
+fn said(a: state.App) -> Str {
+    if a.words == 1 { "1 word" } else { "{a.words} words" }
+}
 
 fn target(a: state.App, x: Float, y: Float) -> Option[(layout.Target, Int)] {
     if a.open.is_none() || y > a.height - state.foot() { return None }
@@ -199,8 +232,7 @@ fn menus(a: state.App) -> List[ui.Menu[Msg]] {
             ui.Line,
             // with words selected the key makes a link of them
             item("Go to Note…", if a.from < a.to { "" } else { "K" }, "seek"),
-            when(known, item("Open…", "O", "choose")),
-            when(known, item("Add Folder…", "alt+O", "add")),
+            when(known, item("Open Folder…", "O", "open")),
             when(!a.others.is_empty() || a.recent.len() > 1, ui.Submenu(ui.Menu("Open Recent", a.recent.filter(|p| a.open != Some(p)).map(|p| ui.Item(vault.title(p), "", Visit(p))) + [ui.Line] + a.others.map(|p| ui.Item(shown_home(p), "", Go(p)))))),
             item("Import File…", "shift+O", "import"),
             ui.Line,
@@ -277,8 +309,7 @@ fn tools(a: state.App) -> List[ui.Tool[Msg]] {
 fn trail(a: state.App) -> List[ui.Place] {
     let bare = |s: Str| ui.Noted(s, "")
     let Some(p) = a.open else { return [bare("Limark")] }
-    let home = if a.vault.roots.is_empty() { a.homes.take(1).map(|h| h.name) } else { [] }
-    (home + vault.folder(p).split("/").filter(|s| s != "")).map(|s| bare(s)) + [badge.place(vault.title(p), a.text())]
+    vault.folder(p).split("/").filter(|s| s != "").map(|s| bare(s)) + [badge.place(vault.title(p), a.text())]
 }
 
 // The ways to see a note, each on or not.
@@ -374,13 +405,13 @@ pub fn view(a: state.App) -> ui.Node[Msg] {
     let undo = if a.gone.is_some() { [ui.Button("Undo", Do("restore"))] } else { [] }
     let main = if a.told == "" { body } else { ui.Column([ui.Grow(body), ui.Row([ui.Grow(ui.Label(a.told))] + undo + [ui.IconButton(ui.Cross, "Dismiss", Do("ok"))])]) }
     let all = rows(a)
-    let side = ui.Sidebar(places(a), index_of(all, a.open), |i| Pick(i), ui.Searched(a.search, "Search ⌘K", |s| Search(s), ui.Searching(a.sought, main)))
+    let side = ui.Sidebar(places(a), index_of(all, a.open), |i| Pick(i), ui.Searched(a.search, "Search ⌘K", |s| Search(s), ui.Searching(a.sought, ui.PlaceMenu(|i| own_menu(a, i), main))))
     let named = match a.naming {
         Some((p, s)) if index_of(all, Some(p)) >= 0 => ui.Naming(index_of(all, Some(p)), s, |s| Named(s), side),
         _ => side,
     }
     let title = a.open.map(|p| vault.title(p)) ?? "Limark"
-    let under = [if a.vault.roots.is_empty() { a.homes.first()?.name ?? "" } else { "" }, (a.open.map(|p| vault.folder(p)) ?? "").replace("/", " / ")].filter(|s| s != "").join(" / ")
+    let under = (a.open.map(|p| vault.folder(p)) ?? "").replace("/", " / ")
     ui.Titled(title, under, ui.Menus(menus(a), ui.Toolbar(tools(a), ui.Marks(marks(a), ui.Offers(a.offers().map(|o| ui.Counted(o.icon, o.name, o.hint)), |i| Take(i), Leave, named)))))
 }
 
@@ -403,26 +434,32 @@ fn act(mut a: state.App, m: Msg) {
             command(mut a, id)
         },
         Visit(p) => if a.vault.find(p).is_some() { a.visit(p) },
-        Go(p) => a.tasks.push(state.Tell(desk.Go(p))),
-        Close(p) => a.tasks.push(state.Tell(desk.Close(p))),
+        On(p, id) => {
+            (a.told, a.gone) = ("", None)
+            on(mut a, p, id)
+        },
+        Go(p) => a.tasks.push(state.Reopen(p)),
+        Close(p) => a.leave(p),
+        Came(path, file, v, place) => {
+            a.told = ""
+            a.come(path, file, v, place)
+        },
         Share(p) => {
-            a.homes = a.homes.map(|h| if h.path == p { { h with shared: !h.shared } } else { h })
-            for h in a.homes {
-                if h.path == p { a.tasks.push(state.Tell(desk.Share(p, h.shared))) }
-            }
+            a.share(p)
             a.told = "An assistant that is connected notices this once it is opened again."
         },
         Pick(i) => if let Some(r) = rows(a).get(i) {
             match r.kind {
                 New => a.begin_note(),
-                Add => a.tasks.push(state.Tell(desk.Add)),
+                Add => command(mut a, "open"),
                 Over => {},
-                Lately => { a.lately = !a.lately },
+                Home => a.fold(r.path),
+                First => on(mut a, r.path, "new"),
                 Folder => {
                     a.shown[r.path] = a.shown.get(r.path) != Some(true)
                     a.folder = r.path
                 },
-                Note | Late | Favorite => {
+                Note | Favorite => {
                     a.visit(r.path)
                     // to the line that was found
                     if a.search.trim() != "" && let Some(f) = a.found.get(i) && let Some(s) = a.page.at_line(f.line) { a.scroll_to(state.top() + s.y - a.height * 0.3) }
@@ -495,27 +532,41 @@ fn name_it(mut a: state.App, p: Str, name: Str) {
     a.naming = Some((p, name))
 }
 
+// Does to a note or a folder what its line's menu says.
+fn on(mut a: state.App, p: Str, id: Str) {
+    match id {
+        "new" => {
+            a.folder = p
+            a.begin_note()
+        },
+        "new-folder" => {
+            a.folder = p
+            a.begin_folder()
+        },
+        "rename" => name_it(mut a, p, if vault.is_note(p) { vault.title(p) } else { desk.name(p) }),
+        "delete" => a.discard(p),
+        "favorite" => a.favor(p),
+        "copy-link" => a.tasks.push(state.Copy("[[{vault.shortest(a.vault.names(), "", p)}]]")),
+        _ => {},
+    }
+}
+
 fn command(mut a: state.App, id: Str) {
     let d = a.draft()
     match id {
         "ok" => {},
         "new" => a.begin_note(),
         "new-folder" => a.begin_folder(),
-        "choose" => a.tasks.push(state.Tell(desk.Choose)),
-        "add" => a.tasks.push(state.Tell(desk.Add)),
+        "open" => a.tasks.push(state.Pick(a.homes.map(|h| h.path))),
         "restore" => a.restore(),
         "seek" => { a.sought = a.sought + 1 },
-        "favorite" => a.favor(),
+        "favorite" => if let Some(p) = a.open { a.favor(p) },
         "connect-desktop" => a.tasks.push(state.Tell(desk.Connect("desktop"))),
         "connect-code" => a.tasks.push(state.Tell(desk.Connect("code"))),
         "connect-other" => a.tasks.push(state.Tell(desk.Connect("other"))),
         "import" => a.tasks.push(state.Import),
         "export" => if let Some(p) = a.open { a.tasks.push(state.Export("{vault.title(p)}.md", a.text())) },
-        "copy-link" => if let Some(p) = a.open {
-            let by = a.vault.names()
-            a.tasks.push(state.Copy("[[{vault.shortest(by, "", p)}]]"))
-        },
-        "rename" => if let Some(p) = a.open { name_it(mut a, p, vault.title(p)) },
+        "copy-link" | "rename" => if let Some(p) = a.open { on(mut a, p, id) },
         "move" => if let Some(p) = a.open { name_it(mut a, p, vault.within(vault.folder(p), vault.title(p))) },
         "rename-folder" => if a.folder != "" && !a.vault.is_root(a.folder) { name_it(mut a, a.folder, desk.name(a.folder)) },
         "delete" => if let Some(p) = a.open { a.discard(p) },
@@ -602,9 +653,12 @@ fn hear(mut a: state.App, what: ui.Input) {
     }
 }
 
-fn opened() -> ui.Trial[state.App, Msg] {
+// The notes of a folder that nobody named, as in these tests.
+fn opened() -> ui.Trial[state.App, Msg] { opened_as("") }
+
+fn opened_as(name: Str) -> ui.Trial[state.App, Msg] {
     let n = |p: Str, t: Str| vault.Note { path: p, text: t }
-    let v = vault.Vault { notes: [n("a.md", "to [[b]] #home\n\n- [ ] do"), n("work/b.md", "# B\ntea")], folders: ["work"], roots: [] }
+    let v = vault.together([(name, vault.Vault { notes: [n("a.md", "to [[b]] #home\n\n- [ ] do"), n("work/b.md", "# B\ntea")], folders: ["work"], roots: [] })])
     let mut t = ui.start(state.launch(v, fonts.load()), view, step)
     // what these tests look at is drawn beside the text
     assert(t.menu("Markdown and Page"))
@@ -710,33 +764,75 @@ test "deleting, and undoing it" {
     assert(!t.click("Undo"))
 }
 
-test "recent notes and folders" {
-    let mut t = opened()
-    assert(!t.choose("Recent"))
+test "the open folders" {
     // it is not opened by a program that could
+    let mut t = opened()
     assert(!t.choose("Add a folder"))
-    t.state.begin(desk.Start { homes: [desk.Home { name: "notes", path: "/me/notes", shared: false }], folders: ["/me/old"], seen: None })
+    t = opened_as("notes")
+    t.state.begin(desk.Start { homes: [desk.Home { name: "notes", path: "/me/notes", shared: false }], folders: ["/me/old"], shared: [], seen: None })
     press(mut t, layout.Note("b", ""))
-    assert_eq(t.state.recent, ["work/b.md", "a.md"])
-    assert(t.choose("Recent"))
-    // these are over the tree
-    assert(t.choose("a"))
-    assert_eq(t.state.open, Some("a.md"))
-    assert(t.menu("b"))
-    assert_eq(t.state.open, Some("work/b.md"))
+    assert_eq(t.state.recent, ["notes/work/b.md", "notes/a.md"])
+    assert(t.menu("a"))
+    assert_eq(t.state.open, Some("notes/a.md"))
+    // the folder's name folds what is under it
     let n = places(t.state).len()
-    assert(t.choose("Recent"))
-    assert_eq(places(t.state).len(), n - 2)
+    assert(t.choose("notes"))
+    assert_eq(places(t.state).len(), 3)
+    assert(t.choose("notes"))
+    assert_eq(places(t.state).len(), n)
     assert(t.menu("old — me"))
     assert(t.choose("Add a folder"))
+    assert(t.menu("Open Folder…"))
     // nothing to connect to until a folder is shared
     assert(!t.menu("Connect Claude Desktop…"))
     assert(t.menu("Share “notes”"))
     assert(t.menu("Connect Claude Desktop…"))
     assert_eq(t.state.tasks.map(|k| match k {
         state.Tell(s) => desk.line(s),
+        state.Pick(open) => "pick beside {open.join(" ")}",
+        state.Reopen(p) => "reopen {p}",
         _ => "",
-    }), [`go "/me/old"`, "add", `share "/me/notes"`, "connect desktop"])
+    }), ["reopen /me/old", "pick beside /me/notes", "pick beside /me/notes", `share "/me/notes"`, "connect desktop"])
+}
+
+test "a folder comes in, and goes" (fs: virtual Fs) {
+    let mut t = opened_as("notes")
+    t.state.begin(desk.Start { homes: [desk.Home { name: "notes", path: "/me/notes", shared: false }], folders: [], shared: [], seen: None })
+    // the only one stays
+    assert(!t.menu_at("notes", "Close “notes”"))
+    let v = vault.Vault { notes: [], folders: [], roots: [] }
+    t.tell(Came("/me/new", None, v, disk.place("", fs, v)))
+    assert_eq((t.state.open, t.state.vault.roots), (Some("notes/a.md"), ["notes", "new"]))
+    // it says how to begin while there is nothing in it
+    assert(t.choose("Add a note"))
+    assert_eq(t.state.open, Some("new/Untitled.md"))
+    assert(t.name(Some("first")))
+    assert(!t.choose("Add a note"))
+    assert(t.menu_at("new", "Close “new”"))
+    assert_eq((t.state.open, t.state.others), (Some("notes/a.md"), ["/me/new"]))
+}
+
+test "the menus of the sidebar's lines" {
+    let mut t = opened_as("notes")
+    assert(!t.menu_at("New note", "Rename"))
+    assert(t.menu_at("work", "New Note"))
+    assert_eq(t.state.open, Some("notes/work/Untitled.md"))
+    assert(t.name(None))
+    assert(t.menu_at("Untitled", "Favorite"))
+    assert(t.menu_at("Untitled", "Delete"))
+    assert(t.click("Undo"))
+    // a note that is not open
+    assert(t.menu_at("a", "Rename"))
+    assert(t.name(Some("z")))
+    assert_eq(t.state.vault.notes.map(|n| n.path), ["notes/work/Untitled.md", "notes/work/b.md", "notes/z.md"])
+    assert(t.menu_at("notes", "New Folder"))
+    assert(t.name(Some("ideas")))
+    assert_eq(t.state.vault.folders, ["notes", "notes/ideas", "notes/work"])
+    // naming one unfolds what it is in
+    assert(t.choose("notes"))
+    assert(t.menu("Rename Note"))
+    assert(t.name(None))
+    assert_eq(t.state.folded, [])
 }
 
 test "the bar beside a selection" {
@@ -765,7 +861,7 @@ test "favorites and icons" {
     assert(t.menu("Server"))
     assert(t.menu("Red"))
     assert(t.state.text().starts_with("---\nicon: server\ncolor: red\n---\n\nto [["))
-    let own = ui.Under(1, ui.Inked(ui.Red, ui.Place(ui.Server, "a")))
+    let own = ui.WithMenu(ui.Under(1, ui.Inked(ui.Red, ui.Place(ui.Server, "a"))))
     assert_eq(places(t.state).filter(|p| p == own).len(), 2)
     assert(t.menu("Rename Note"))
     assert(t.name(Some("z")))

@@ -1,6 +1,5 @@
 // What the window tells the program that opened it, mac/launch.m, and hears
-// from it: a line each. The window holds the folders it began with and can ask
-// for no other, so that one opens the next, and keeps what is to come back.
+// from it: a line each. That one keeps what is to come back the next time.
 use json
 use text
 
@@ -11,6 +10,8 @@ pub struct Seen {
     pub recent: List[Str],
     pub favorites: List[Str],
     pub shown: List[Str],
+    // the open folders that show nothing in the sidebar but their names
+    pub folded: List[Str],
     // how a note is shown; until 0.3.0 this was `mode`, which had two panes for
     // whoever had not chosen, and is left out
     pub view: Str,
@@ -19,7 +20,7 @@ pub struct Seen {
 
 // A folder that is open.
 pub struct Home {
-    // what its notes' paths begin with when there are several
+    // what its notes' paths begin with
     pub name: Str,
     pub path: Str,
     // whether assistants reach it
@@ -27,16 +28,10 @@ pub struct Home {
 }
 
 pub enum Say {
-    // ask for a folder, or for a note in one, and open it instead of these or
-    // beside them
-    Choose,
-    Add,
-    // go on without one of the folders
-    Close(Str),
+    // which folders are open from now on
+    Open(List[Str]),
     // let assistants reach a folder, or not
     Share(Str, Bool),
-    // open a folder it was in before
-    Go(Str),
     Keep(Seen),
     // help an assistant to the notes: "desktop", "code" or "other"
     Connect(Str),
@@ -44,11 +39,8 @@ pub enum Say {
 
 pub fn line(s: Say) -> Str {
     match s {
-        Choose => "choose",
-        Add => "add",
-        Close(p) => "close {json.quote(p)}",
+        Open(all) => "open {json.encode(all)}",
         Share(p, on) => "{if on { "share" } else { "keep-private" }} {json.quote(p)}",
-        Go(p) => "go {json.quote(p)}",
         Connect(which) => "connect {which}",
         Keep(seen) => "keep {json.encode(seen)}",
     }
@@ -59,11 +51,13 @@ pub struct Start {
     // the folders that are open, and the whole paths of others that were
     pub homes: List[Home],
     pub folders: List[Str],
+    // those that assistants reach, open or not
+    pub shared: List[Str],
     pub seen: Option[Seen],
 }
 
 // What it is given is
-// `{"open":[{"name":…,"path":…,"shared":…}],"folders":[…],"seen":{…}}`; what is
+// `{"open":[{"name":…,"path":…,"shared":…}],"folders":[…],"shared":[…],"seen":{…}}`; what is
 // not there, or not as it should be, is left out.
 pub fn start(s: Str) -> Start {
     let v = json.parse(s) ?? json.Null
@@ -72,12 +66,12 @@ pub fn start(s: Str) -> Start {
     let seen = match v.get("seen") {
         Some(json.Obj(f)) => {
             let o = json.Obj(f)
-            Some(Seen { open: str(o.get("open")), recent: all(o.get("recent")), favorites: all(o.get("favorites")), shown: all(o.get("shown")), view: str(o.get("view")), size: o.get("size").flat_map(|x| x.as_num()) ?? 0.0 })
+            Some(Seen { open: str(o.get("open")), recent: all(o.get("recent")), favorites: all(o.get("favorites")), shown: all(o.get("shown")), folded: all(o.get("folded")), view: str(o.get("view")), size: o.get("size").flat_map(|x| x.as_num()) ?? 0.0 })
         },
         _ => None,
     }
     let homes = (v.get("open").flat_map(|x| x.as_list()) ?? []).map(|h| Home { name: str(h.get("name")), path: str(h.get("path")), shared: h.get("shared") == Some(json.Bool(true)) })
-    Start { homes, folders: all(v.get("folders")).filter(|f| !homes.any(|h| h.path == f)), seen }
+    Start { homes, folders: all(v.get("folders")).filter(|f| !homes.any(|h| h.path == f)), shared: all(v.get("shared")), seen }
 }
 
 // The name of a folder by its path.
@@ -88,8 +82,47 @@ pub fn name(p: Str) -> Str {
     }
 }
 
+// Why a folder can't be opened beside those that are, if it can't. Every note
+// in it is read, so it can't be all there is; and a note in two folders would be
+// there twice, and saved by both.
+pub fn refuse(p: Str, open: List[Str]) -> Option[Str] {
+    let parts = p.split("/").filter(|s| s != "")
+    let wide = match parts {
+        [] => true,
+        ["Users"] | ["Volumes"] | ["Users", _] | ["Users", _, "Library"] => true,
+        _ => false,
+    }
+    if wide { return Some("That folder has more than notes in it. Choose one inside it.") }
+    if let Some(o) = open.find(|o| p.starts_with("{o}/")) { return Some("“{name(p)}” is in “{name(o)}”, which is open already.") }
+    if let Some(o) = open.find(|o| o.starts_with("{p}/")) { return Some("“{name(o)}” is in that folder and is open already. Close it first.") }
+    None
+}
+
+// What the window calls a folder: what a link can say, and none of `had`.
+pub fn called(p: Str, had: List[Str]) -> Str {
+    let mut base = name(p)
+    for sign in ["\\", ":", "[", "]", "#", "|", "\n", "/"] { base = base.replace(sign, "-") }
+    if base.starts_with(".") { base = "_{base}" }
+    let had = had.map(|s| s.to_lower())
+    let mut n = 1
+    while true {
+        let s = if n == 1 { base } else { "{base} {n}" }
+        if !had.contains(s.to_lower()) { return s }
+        n = n + 1
+    }
+    base
+}
+
+test "which folders open, and their names" {
+    for p in ["/", "/Users", "/Users/me", "/Users/me/Library"] { assert(refuse(p, []).is_some()) }
+    assert_eq(refuse("/Users/me/Notes", ["/Users/me/Notes 2"]), None)
+    assert(refuse("/Users/me/Notes/a", ["/Users/me/Notes"]).is_some())
+    assert(refuse("/Users/me/Notes", ["/Users/me/Notes/a"]).is_some())
+    assert_eq((called("/a/Work", []), called("/b/work", ["Work", "Home"]), called("/b/.a#b", [])), ("Work", "work 2", "_.a-b"))
+}
+
 test "what is kept comes back" {
-    let seen = Seen { open: "a \"b\".md", recent: ["a.md"], favorites: ["b.md"], shown: ["d"], view: "both", size: 14.0 }
+    let seen = Seen { open: "a \"b\".md", recent: ["a.md"], favorites: ["b.md"], shown: ["d"], folded: ["/n/y"], view: "both", size: 14.0 }
     let said = line(Keep(seen))
     assert(said.starts_with("keep \{") && !said.contains("\n"))
     let s = start("\{\"open\":[\{\"name\":\"x\",\"path\":\"/n/x\",\"shared\":true\}],\"folders\":[\"/n/x\",\"/n/y\",3],\"seen\":{said.slice(5, said.len())}\}")
@@ -97,6 +130,6 @@ test "what is kept comes back" {
     assert_eq(start("").seen, None)
     assert_eq(start("\{\"seen\":\{\"mode\":\"both\"\}\}").seen?.view, Some(""))
     assert_eq(start("\{\"seen\":\{\"size\":\"x\"\}\}").seen?.size, Some(0.0))
-    assert_eq((line(Close("/a")), line(Share("/a", false))), ("close \"/a\"", "keep-private \"/a\""))
+    assert_eq((line(Open(["/a", "/b"])), line(Share("/a", false))), (`open ["/a","/b"]`, "keep-private \"/a\""))
     assert_eq((name("/a/b c"), name("/")), ("b c", "/"))
 }

@@ -1,17 +1,17 @@
-Write right on the page, with a calmer window around it.
+Open folders right in the window, each with its own section in the sidebar.
 
-**New in 0.3.1**
+**New in 0.4.0**
 
-- Dark mode is a dark gray, not near black, and the top bar and sidebar no longer take on the colors of your wallpaper.
-- Limark opens on one page. If you had 0.2.0, 0.3.0 kept its two panes; **⌘3** brings them back.
-- An empty note says how to begin.
-- The app has the look of current macOS.
+- **⌘O** or **Add a folder** in the sidebar opens a folder in the same window. Your open note stays where it is, and nothing starts again.
+- **Each folder is a section** that you can fold. Point at it for the **…** button: add a note, a folder, share it with assistants, or close it. **File > Open Recent** brings a closed folder back as you left it.
+- **Every note and folder has the same menu**, on **…** or a right click.
+- Folders without notes, such as `node_modules`, no longer fill the sidebar.
+- If you had 0.2.0 or older, Limark opens on one page. **⌘3** shows both sides.
 
 **New since 0.2.0**
 
 - **You write on the formatted page.** Headings, lists, to-do boxes, tables and formulas look finished as you type, and the signs of Markdown show only where you are writing. Your notes stay plain `.md` files. **⌘2** shows the Markdown.
 - **Select some words** for a bar with headings, bold, italic, code, links and lists. Type **/** to add a heading, a table, a formula and more, and **[[** to pick a note to link to.
-- **Several folders at once**: **File > Add Folder** opens one beside the others.
 - **Assistants**: **File > Assistants** connects Claude Desktop, Claude Code or another app, and you choose which folders they reach.
 - **A new sidebar**: favorites (**⌘D**) on top, a section for each folder, and an icon and color for a note, from the **…** menu.
 - **⌘K** goes to a note.

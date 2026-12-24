@@ -10,12 +10,12 @@
 //                     says what Claude Desktop's settings, FILE, would be
 //                     with that server in them
 //
-// A Limen program holds only what it is granted as it starts, so it can't
-// open another folder itself. Beside a window goes a second process of this
-// program, --beside, which hears what the window says (app/desk.lmn): it
-// keeps how the window looked, asks for a folder, and opens the app again
-// with it, alone or beside the others, once the window has closed. It opens only folders that a person
-// chose in its panel. It also connects assistants to the MCP server, once a
+// A Limen program holds only what it is granted as it starts: the folders that
+// are open, and those that were, so that it can go back to one. Another it gets
+// only from the person, in a panel that is not its own. Beside a window goes a
+// second process of this program, --beside, which hears what the window says
+// (app/desk.lmn) and keeps it for the next time: how the window looked, and
+// which folders are open. It also connects assistants to the MCP server, once a
 // person has seen what that changes.
 #import <AppKit/AppKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -74,29 +74,25 @@ static NSArray *there(NSArray *all) {
   return [all filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSString *p, NSDictionary *b) { return is_dir(p); }]];
 }
 static NSString *set_of(NSArray *open) { return [open componentsJoinedByString:@"\n"]; }
-static BOOL is_in(NSString *p, NSString *dir) { return [p hasPrefix:[dir stringByAppendingString:@"/"]]; }
-// `open` opens next, in place of `was`, at the note when there is one.
+// Every note in a folder is read, so not all there is.
+static BOOL is_wide(NSString *dir) { return [@[@"/", @"/Users", NSHomeDirectory(), [NSHomeDirectory() stringByAppendingPathComponent:@"Library"]] containsObject:dir]; }
+// `open` are the folders that are open from now on, after `was`, and the window
+// goes on as it looks; `note` is the one it begins at.
 static NSError *turn_to(NSArray *open, NSArray *was, NSString *note) {
   NSMutableDictionary *k = kept();
   NSMutableArray *all = k[@"folders"];
   NSMutableDictionary *seen = k[@"seen"];
-  for (NSString *f in open.reverseObjectEnumerator) {
-    if ([all containsObject:f] && [was containsObject:f] && open.count > 1) continue;
-    [all removeObject:f];
-    [all insertObject:f atIndex:0];
-  }
+  // those that came or went are the last ones
+  for (NSArray *some in @[was, open])
+    for (NSString *f in some) {
+      if ([was containsObject:f] && [open containsObject:f] && [all containsObject:f]) continue;
+      [all removeObject:f];
+      [all insertObject:f atIndex:0];
+    }
   while (all.count > 10) [all removeLastObject];
   k[@"open"] = open;
-  // folders that stay look as they did, and one that comes shows its notes
-  NSMutableSet *stay = [NSMutableSet setWithArray:open];
-  [stay intersectSet:[NSSet setWithArray:was ?: @[]]];
-  id from = seen[set_of(stay.count ? was : open)];
+  id from = seen[set_of(was.count ? was : open)];
   NSMutableDictionary *now = [from isKindOfClass:NSDictionary.class] ? [from mutableCopy] : [NSMutableDictionary dictionary];
-  if (open.count > 1) {
-    NSMutableArray *shown = [now[@"shown"] isKindOfClass:NSArray.class] ? [now[@"shown"] mutableCopy] : [NSMutableArray array];
-    for (NSString *f in open) if ((was.count < 2 || ![was containsObject:f]) && ![shown containsObject:f]) [shown addObject:f];
-    now[@"shown"] = shown;
-  }
   if (note) now[@"open"] = note;
   seen[set_of(open)] = now;
   // sets with a folder that is long gone
@@ -130,9 +126,8 @@ static NSArray *homes_of(NSArray *open, NSArray *shared) {
 // ---------- asking for a folder ----------
 
 // In a process of its own: one that has shown a window can't become another
-// program that shows one. Says the path that was chosen. `add` when it goes
-// beside those that are open.
-static int choose(BOOL add) {
+// program that shows one. Says the path that was chosen.
+static int choose(void) {
   NSArray *open = there(kept()[@"open"]);
   [NSApplication sharedApplication];
   NSApp.activationPolicy = NSApplicationActivationPolicyAccessory;
@@ -145,27 +140,15 @@ static int choose(BOOL add) {
     if (t) [kinds addObject:t];
   }
   p.allowedContentTypes = kinds;
-  p.message = add ? @"Choose a folder to have beside those that are open." : @"Choose a folder of notes, or make a new one. A Markdown file opens with the folder it is in.";
-  p.prompt = add ? @"Add" : @"Open";
+  p.message = @"Choose a folder of notes, or make a new one. A Markdown file opens with the folder it is in.";
+  p.prompt = @"Open";
   NSString *now = open.firstObject;
   p.directoryURL = now ? [NSURL fileURLWithPath:now].URLByDeletingLastPathComponent : [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
   for (;;) {
     [NSApp activateIgnoringOtherApps:YES];
     if ([p runModal] != NSModalResponseOK) return 1;
     NSString *path = p.URL.URLByResolvingSymlinksInPath.path;
-    NSString *dir = is_dir(path) ? path : path.stringByDeletingLastPathComponent;
-    // a note in two folders would be there twice, and saved by both
-    NSString *near = nil;
-    if (add) for (NSString *f in open) if (is_in(dir, f) || is_in(f, dir)) near = f;
-    if (near) {
-      NSAlert *a = [[NSAlert alloc] init];
-      a.messageText = is_in(dir, near) ? @"That folder is open already." : @"That folder has an open one inside it.";
-      a.informativeText = is_in(dir, near) ? [NSString stringWithFormat:@"It is in \u201c%@\u201d.", near.lastPathComponent] : [NSString stringWithFormat:@"Close \u201c%@\u201d first, or open that folder alone.", near.lastPathComponent];
-      [a runModal];
-      continue;
-    }
-    // every note in the folder is read, so not all there is
-    if (![@[@"/", @"/Users", NSHomeDirectory(), [NSHomeDirectory() stringByAppendingPathComponent:@"Library"]] containsObject:dir]) {
+    if (!is_wide(is_dir(path) ? path : path.stringByDeletingLastPathComponent)) {
       puts(path.fileSystemRepresentation);
       return 0;
     }
@@ -176,7 +159,7 @@ static int choose(BOOL add) {
   }
 }
 // The path a person chose, or nil.
-static NSString *ask(const char *self, BOOL add) {
+static NSString *ask(const char *self) {
   int ends[2];
   if (pipe(ends)) return nil;
   posix_spawn_file_actions_t to;
@@ -185,7 +168,7 @@ static NSString *ask(const char *self, BOOL add) {
   posix_spawn_file_actions_addclose(&to, ends[0]);
   posix_spawn_file_actions_addclose(&to, ends[1]);
   pid_t child;
-  char *args[] = { (char *)self, "--choose", add ? "add" : NULL, NULL };
+  char *args[] = { (char *)self, "--choose", NULL };
   int failed = posix_spawn(&child, self, &to, NULL, args, environ);
   posix_spawn_file_actions_destroy(&to);
   close(ends[1]);
@@ -329,30 +312,27 @@ static id parsed(NSString *s) {
 // The window is process `pid`, whose folders are `open`. What it says comes on
 // standard input, which ends when it does.
 static int beside(const char *self, pid_t pid, NSArray *open) {
-  NSArray *next = nil;
-  NSString *note = nil;
   char *line = NULL;
   size_t room = 0;
   for (ssize_t n; (n = getline(&line, &room, stdin)) > 0;) {
     @autoreleasepool {
       if (line[n - 1] == '\n') line[n - 1] = 0;
       NSString *s = @(line) ?: @"";
-      NSArray *to = nil;
-      NSString *at = nil;
       if ([s hasPrefix:@"keep "]) {
         NSDictionary *seen = parsed([s substringFromIndex:5]);
         if (![seen isKindOfClass:NSDictionary.class]) continue;
         NSMutableDictionary *k = kept();
         k[@"seen"][set_of(open)] = seen;
         keep(k);
-      } else if ([s hasPrefix:@"go "]) {
-        NSString *f = parsed([s substringFromIndex:3]);
-        // one that was chosen before
-        if ([f isKindOfClass:NSString.class] && [kept()[@"folders"] containsObject:f] && is_dir(f)) to = @[f];
-      } else if ([s hasPrefix:@"close "]) {
-        NSMutableArray *rest = [open mutableCopy];
-        [rest removeObject:parsed([s substringFromIndex:6]) ?: @""];
-        if (rest.count) to = rest;
+      } else if ([s hasPrefix:@"open "]) {
+        // what the person picked, or closed
+        NSArray *all = parsed([s substringFromIndex:5]);
+        NSMutableArray *now = [NSMutableArray array];
+        if ([all isKindOfClass:NSArray.class])
+          for (NSString *f in all) if ([f isKindOfClass:NSString.class] && [f hasPrefix:@"/"] && is_dir(f) && !is_wide(f)) [now addObject:f];
+        if (!now.count) continue;
+        turn_to(now, open, nil);
+        open = now;
       } else if ([s hasPrefix:@"share "] || [s hasPrefix:@"keep-private "]) {
         NSString *f = parsed([s substringFromIndex:[s rangeOfString:@" "].location + 1]);
         NSMutableDictionary *k = kept();
@@ -360,40 +340,15 @@ static int beside(const char *self, pid_t pid, NSArray *open) {
         [k[@"shared"] removeObject:f];
         if ([s hasPrefix:@"share "]) [k[@"shared"] addObject:f];
         keep(k);
-      } else if ([s isEqual:@"choose"] || [s isEqual:@"add"]) {
-        BOOL add = [s isEqual:@"add"];
-        NSString *path = ask(self, add);
-        if (path) {
-          NSString *f = dir_of(path);
-          at = note_of(path);
-          to = !add ? @[f] : [open containsObject:f] ? open : [open arrayByAddingObject:f];
-        }
-        [[NSRunningApplication runningApplicationWithProcessIdentifier:pid] activateWithOptions:0];
       } else if ([s hasPrefix:@"connect "]) {
         pid_t child;
         char *args[] = { (char *)self, "--connect", line + 8, NULL };
         if (posix_spawn(&child, self, NULL, NULL, args, environ) == 0) while (waitpid(child, NULL, 0) < 0 && errno == EINTR) {}
         [[NSRunningApplication runningApplicationWithProcessIdentifier:pid] activateWithOptions:0];
       }
-      if (!to || ([to isEqual:open] && !at)) continue;
-      // it writes what waits, and goes
-      if ([[NSRunningApplication runningApplicationWithProcessIdentifier:pid] terminate]) {
-        next = to;
-        note = at;
-      }
     }
   }
-  if (!next || turn_to(next, open, note)) return 0;
-  NSWorkspaceOpenConfiguration *how = [NSWorkspaceOpenConfiguration configuration];
-  how.createsNewApplicationInstance = YES;
-  dispatch_semaphore_t done = dispatch_semaphore_create(0);
-  __block BOOL failed = NO;
-  [NSWorkspace.sharedWorkspace openApplicationAtURL:NSBundle.mainBundle.bundleURL configuration:how completionHandler:^(NSRunningApplication *a, NSError *e) {
-    failed = e != nil;
-    dispatch_semaphore_signal(done);
-  }];
-  dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC));
-  return failed;
+  return 0;
 }
 // Starts that process, and has what is written on standard output go to it.
 static void stand_beside(const char *self, NSArray *open) {
@@ -424,7 +379,7 @@ int main(int argc, char **argv) {
     const char *self = NSBundle.mainBundle.executablePath.fileSystemRepresentation;
     NSString *program = [NSBundle.mainBundle.executablePath.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"limark-notes"];
     const char *mode = argc > 1 ? argv[1] : "";
-    if (strcmp(mode, "--choose") == 0) return choose(argc > 2);
+    if (strcmp(mode, "--choose") == 0) return choose();
     if (strcmp(mode, "--connect") == 0) return argc > 2 ? connect_to(@(argv[2])) : 2;
     if (strcmp(mode, "--config") == 0) {
       NSUInteger others;
@@ -446,8 +401,8 @@ int main(int argc, char **argv) {
     BOOL again = (CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState) & kCGEventFlagMaskAlternate) != 0;
     NSArray *open = there(kept()[mcp ? @"shared" : @"open"]);
     if (!mcp && (again || !open.count)) {
-      NSString *path = ask(self, NO);
-      NSError *e = path ? turn_to(@[dir_of(path)], nil, note_of(path)) : nil;
+      NSString *path = ask(self);
+      NSError *e = path ? turn_to(@[dir_of(path)], @[], note_of(path)) : nil;
       if (e) {
         fprintf(stderr, "Limark: %s\n", e.localizedDescription.UTF8String);
         return 1;
@@ -462,11 +417,15 @@ int main(int argc, char **argv) {
     NSMutableArray *args = [NSMutableArray arrayWithObject:program];
     void (^grant)(NSString *) = ^(NSString *s) { [args addObjectsFromArray:@[@"--grant", s]]; };
     for (NSUInteger i = 0; i < open.count; i++) grant([(i ? [NSString stringWithFormat:@"folder=%lu=", (unsigned long)i] : @"fs=") stringByAppendingString:open[i]]);
-    if (!mcp) for (NSString *s in @[@"ui=window", @"ui=files", @"ui=clipboard"]) grant(s);
     NSMutableDictionary *k = kept(), *start = [NSMutableDictionary dictionary];
+    NSMutableArray *were = [there(k[@"folders"]) mutableCopy];
+    [were removeObjectsInArray:open];
+    if (!mcp) for (NSUInteger i = 0; i < were.count; i++) grant([NSString stringWithFormat:@"folder=was%lu=%@", (unsigned long)i, were[i]]);
+    if (!mcp) for (NSString *s in @[@"ui=window", @"ui=files", @"ui=clipboard"]) grant(s);
     start[@"open"] = homes_of(open, k[@"shared"]);
     if (!mcp) {
-      start[@"folders"] = there(k[@"folders"]);
+      start[@"folders"] = were;
+      start[@"shared"] = k[@"shared"];
       if (k[@"seen"][set_of(open)]) start[@"seen"] = k[@"seen"][set_of(open)];
     }
     NSData *d = [NSJSONSerialization dataWithJSONObject:start options:0 error:nil];

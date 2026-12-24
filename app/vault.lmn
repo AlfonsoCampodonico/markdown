@@ -17,8 +17,8 @@ pub struct Vault {
     // sorted by their paths
     pub notes: List[Note],
     pub folders: List[Str],
-    // when several folders are open, their names, which every path begins
-    // with; none when there is only one
+    // the names of the open folders, which every path begins with; none when
+    // it is the notes of one folder that nobody named
     pub roots: List[Str],
 }
 
@@ -45,7 +45,7 @@ pub fn load_all(self: Homes) -> Result[Vault, IoError] {
 
 // Several folders as one, each with its name before its paths.
 pub fn together(each: List[(Str, Vault)]) -> Vault {
-    if let [(_, v)] = each { return v }
+    if let [("", v)] = each { return v }
     let mut out = Vault { notes: [], folders: [], roots: each.map(|h| h.0) }
     for (name, v) in each {
         out.notes = out.notes + v.notes.map(|n| { n with path: within(name, n.path) })
@@ -56,6 +56,21 @@ pub fn together(each: List[(Str, Vault)]) -> Vault {
     out
 }
 
+// Has another open folder's notes with these, under its name.
+pub fn join(mut self: Vault, name: Str, v: Vault) {
+    let one = together([(name, v)])
+    self.notes = (self.notes + one.notes).sort_by(|n| n.path)
+    self.folders = (self.folders + one.folders).sort()
+    self.roots = self.roots + [name]
+}
+
+// The other way round.
+pub fn part(mut self: Vault, name: Str) {
+    self.notes = self.notes.filter(|n| split(n.path).0 != name)
+    self.folders = self.folders.filter(|f| split(f).0 != name)
+    self.roots = self.roots.filter(|r| r != name)
+}
+
 // The first name in a path, and the rest.
 pub fn split(p: Str) -> (Str, Str) {
     match p.index_of("/") {
@@ -64,8 +79,10 @@ pub fn split(p: Str) -> (Str, Str) {
     }
 }
 
-// Which of the open folders a path is in; "" when there is only one.
-pub fn root(self: Vault, p: Str) -> Str { if self.roots.is_empty() { "" } else { split(p).0 } }
+// Which of the open folders a path is in; "" when they have no names.
+pub fn root(self: Vault, p: Str) -> Str {
+    if self.roots.is_empty() { "" } else { split(p).0 }
+}
 
 // The path that a person means by a name with a slash in it, or by one from the
 // top, in a note's own open folder unless it says another.
@@ -75,7 +92,7 @@ pub fn placed(self: Vault, from: Str, p: Str) -> Str {
 
 pub fn is_root(self: Vault, p: Str) -> Bool { self.roots.contains(p) }
 
-// Why a path is not a place for a note or a folder, when several are open.
+// Why a path is not a place for a note or a folder.
 pub fn misplaced(self: Vault, p: Str) -> Option[Str] {
     if self.roots.is_empty() || (self.roots.contains(split(p).0) && split(p).1 != "") { return None }
     Some("“{p}” has to be in one of the open folders: {self.roots.join(", ")}.")
@@ -90,7 +107,8 @@ pub fn is_note(p: Str) -> Bool {
 // trash.
 fn is_hidden(p: Str) -> Bool { p.split("/").any(|s| s.starts_with(".")) }
 
-// Every note's path and every folder's.
+// Every note's path and every folder's, but for folders that hold only what is
+// not notes, such as code or pictures.
 pub fn list(fs: Fs) -> Result[(List[Str], List[Str]), IoError] {
     let mut notes: List[Str] = []
     let mut folders: List[Str] = []
@@ -98,20 +116,39 @@ pub fn list(fs: Fs) -> Result[(List[Str], List[Str]), IoError] {
     Ok((notes.sort(), folders.sort()))
 }
 
+// What is in a folder, at any depth.
+enum Holds {
+    Nothing,
+    Notes,
+    Others,
+}
+
 // A walk that does not go in `.git` or `node_modules`, which can be large.
-fn look(fs: Fs, dir: Str, mut notes: List[Str], mut folders: List[Str]) -> Result[(), IoError] {
+fn look(fs: Fs, dir: Str, mut notes: List[Str], mut folders: List[Str]) -> Result[Holds, IoError] {
+    let mut holds = Nothing
     for name in fs.list(dir)? {
         if name.starts_with(".") || name == "node_modules" { continue }
         let p = if dir == "" { name } else { "{dir}/{name}" }
         if is_note(name) {
             notes.push(p)
+            holds = Notes
         } else if fs.is_dir(p) {
+            let before = folders.len()
             folders.push(p)
             // a folder that can't be read is shown empty
-            let _ = look(fs, p, mut notes, mut folders)
+            match look(fs, p, mut notes, mut folders) ?? Nothing {
+                Notes => { holds = Notes },
+                Others => {
+                    folders = folders.take(before)
+                    if holds == Nothing { holds = Others }
+                },
+                Nothing => {},
+            }
+        } else if holds == Nothing {
+            holds = Others
         }
     }
-    Ok(())
+    Ok(holds)
 }
 
 pub fn load(fs: Fs) -> Result[Vault, IoError] {
@@ -267,7 +304,7 @@ pub fn resolve(self: Names, from: Str, target: Str) -> Option[Str] {
     // that is open alone
     if self.roots && whole.contains("/") && let Some(p) = fits.find(|p| without_end(p).to_lower() == whole) { return Some(p) }
     let own = if self.roots { fits.filter(|p| split(p).0 == split(from).0) } else { [] }
-    (if own.is_empty() { fits } else { own }).min_by(|p| (p.split("/").len(), p))
+    if own.is_empty() { fits } else { own }.min_by(|p| (p.split("/").len(), p))
 }
 
 // A note that links to another, and the line it does so on.
@@ -334,7 +371,12 @@ pub fn shortest(by: Names, from: Str, to: Str) -> Str {
     // without the open folder's name, so that it is right when that is open
     // alone
     let rest = without_end(split(to).1)
-    if by.roots && by.resolve(from, rest) == Some(to) { rest } else { without_end(to) }
+    if by.roots {
+        for s in [rest, "/{rest}"] {
+            if by.resolve(from, s) == Some(to) { return s }
+        }
+    }
+    without_end(to)
 }
 
 fn plain_target(from: Str, to: Str) -> Str {
@@ -360,7 +402,8 @@ pub fn search(self: Vault, question: Str) -> List[Found] {
     let mut out: List[(Bool, Found)] = []
     for n in self.notes {
         let low = n.text.to_lower()
-        let name = n.path.to_lower()
+        // the open folder's name is in all of them
+        let name = if self.roots.len() == 1 { split(n.path).1 } else { n.path }.to_lower()
         if !words.all(|w| low.contains(w) || name.contains(w)) { continue }
         let count = words.sum_by(|w| text.count(low, w))
         // the whole question together, or else its first word
@@ -466,6 +509,28 @@ test "reading a folder" (fs: virtual Fs) {
     let v = load(fs) ?? panic("not read")
     assert_eq(v.notes.map(|n| n.path), ["b.md", "sub/a.md"])
     assert_eq(v.folders, ["sub"])
+}
+
+test "folders without notes stay out of the way" (fs: virtual Fs) {
+    for d in ["code", "code/src", "code/src/none", "new", "pics", "work", "work/img", "work/new", "work/plans"] { fs.make_dir(d) ?? panic("no folder") }
+    for f in ["code/a.c", "code/src/b.c", "pics/a.png", "work/img/a.png", "work/plans/a.md"] { fs.write(f, "") ?? panic("no file") }
+    let (notes, folders) = list(fs) ?? panic("not read")
+    // one with nothing in it yet is there, as the person made it
+    assert_eq((notes, folders), (["work/plans/a.md"], ["new", "work", "work/new", "work/plans"]))
+}
+
+test "a folder that comes and goes" {
+    let mut v = together([("One", some())])
+    assert_eq((v.roots, v.folders, v.notes.len()), (["One"], ["One", "One/x"], 4))
+    let by = v.names()
+    // as when it had no name
+    assert_eq(by.resolve("One/a.md", "x/b"), Some("One/x/b.md"))
+    assert_eq((shortest(by, "One/a.md", "One/x/b.md"), shortest(by, "One/x/c.md", "One/b.md")), ("x/b", "/b"))
+    assert(v.search("one").is_empty())
+    v.join("A", Vault { notes: [Note { path: "a.md", text: "" }], folders: [], roots: [] })
+    assert_eq((v.roots, v.notes[0].path), (["One", "A"], "A/a.md"))
+    v.part("One")
+    assert_eq((v.roots, v.folders, v.notes.map(|n| n.path)), (["A"], ["A"], ["A/a.md"]))
 }
 
 test "several folders" (fs: virtual Fs) {

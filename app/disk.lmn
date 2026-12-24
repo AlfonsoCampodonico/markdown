@@ -16,9 +16,12 @@ pub enum Order {
     Discard(Str),
     // the last thing discarded goes back where it was
     Restore(Str),
+    // one more folder, and one less, by its name
+    Open(Place),
+    Shut(Str),
 }
 
-// Which of several open folders an order is for, and the order there.
+// Which of the open folders an order is for, and the order there.
 pub fn sorted(o: Order) -> (Str, Order) {
     match o {
         Write(p, text, wrote, heard) => {
@@ -29,6 +32,8 @@ pub fn sorted(o: Order) -> (Str, Order) {
         MakeDir(p) => (vault.split(p).0, MakeDir(vault.split(p).1)),
         Discard(p) => (vault.split(p).0, Discard(vault.split(p).1)),
         Restore(p) => (vault.split(p).0, Restore(vault.split(p).1)),
+        Open(p) => (p.name, o),
+        Shut(name) => (name, o),
     }
 }
 
@@ -137,7 +142,8 @@ pub fn take(mut self: Keeper, fs: Fs, o: Order) -> Result[(), IoError] {
             Ok(())
         },
         MakeDir(p) => {
-            fs.make_dir(p)?
+            // one that is not shown, as it has no notes, may be there
+            if !fs.is_dir(p) { fs.make_dir(p)? }
             self.folders.push(p)
             Ok(())
         },
@@ -161,6 +167,8 @@ pub fn take(mut self: Keeper, fs: Fs, o: Order) -> Result[(), IoError] {
             self.trashed = None
             Ok(())
         },
+        // of the task's
+        Open(_) | Shut(_) => Ok(()),
     }
 }
 
@@ -235,12 +243,16 @@ pub fn look(mut self: Keeper, fs: Fs) -> Result[Option[News], IoError] {
     Ok(if out.is_empty() && same { None } else { Some(Changed(out, folders)) })
 }
 
-// One of the open folders, or the only one, whose name is "".
+// One of the open folders, or the only one, whose name may be "".
 pub struct Place {
     pub name: Str,
     pub fs: Fs,
     pub keeper: Keeper,
+    // the window has done with it, and what it wrote last is not on the disk yet
+    pub leaving: Bool,
 }
+
+pub fn place(name: Str, fs: Fs, v: vault.Vault) -> Place { Place { name, fs, keeper: keeper(fs, v), leaving: false } }
 
 // Works until `orders` closes; what comes then is written before it ends.
 // `tell` gets which folder the news is of.
@@ -257,10 +269,18 @@ pub fn keep(clock: Clock, first: List[Place], orders: Chan[Order], tell: fn(Str,
         while more {
             select {
                 o = orders.recv() => match o {
-                    Some(o) => {
-                        let (name, o) = if all.len() == 1 { (all[0].name, o) } else { sorted(o) }
+                    Some(Open(p)) => { all.push(p) },
+                    Some(Shut(name)) => {
                         for i in 0..<all.len() {
-                            if all[i].name != name { continue }
+                            if all[i].name == name { all[i].leaving = true }
+                        }
+                        // now, unless something waits there
+                        all = all.filter(|p| !p.leaving || !p.keeper.is_idle())
+                    },
+                    Some(o) => {
+                        let (name, o) = if all.len() == 1 && all[0].name == "" { ("", o) } else { sorted(o) }
+                        for i in 0..<all.len() {
+                            if all[i].name != name || all[i].leaving { continue }
                             if let Err(e) = all[i].keeper.take(all[i].fs, o) {
                                 tell(name, Trouble("{e}"))
                                 // the window took it for done
@@ -294,10 +314,11 @@ pub fn keep(clock: Clock, first: List[Place], orders: Chan[Order], tell: fn(Str,
                 },
             }
         }
+        all = all.filter(|p| !p.leaving || !p.keeper.is_idle())
         if clock.now_ms() >= next {
             next = clock.now_ms() + 1s
             for i in 0..<all.len() {
-                if let Ok(Some(n)) = all[i].keeper.look(all[i].fs) { tell(all[i].name, n) }
+                if !all[i].leaving && let Ok(Some(n)) = all[i].keeper.look(all[i].fs) { tell(all[i].name, n) }
             }
         }
     }
@@ -392,7 +413,7 @@ test "a full disk says so once, and the text is written later" (fs: virtual Fs, 
     let news: Chan[News] = channel(100)
     let _ = group g {
         g.go(|| {
-            let _ = keep(clock, [Place { name: "", fs, keeper: k }], orders, |_, n| news.send(n))
+            let _ = keep(clock, [Place { name: "", fs, keeper: k, leaving: false }], orders, |_, n| news.send(n))
         })
         g.go(|| {
             faults.disk_space(1)
@@ -416,24 +437,35 @@ test "a full disk says so once, and the text is written later" (fs: virtual Fs, 
 }
 
 test "several folders are kept at once" (fs: virtual Fs, clock: virtual Clock) {
-    for d in ["one", "two"] { fs.make_dir(d) ?? panic("no") }
+    for d in ["one", "two", "three"] { fs.make_dir(d) ?? panic("no") }
     let at = |name: Str, dir: Str| {
         let f = fs.under(dir)
-        Place { name, fs: f, keeper: keeper(f, vault.load(f) ?? panic("no notes")) }
+        place(name, f, vault.load(f) ?? panic("no notes"))
     }
-    let all = [at("A", "one"), at("B", "two")]
     let orders: Chan[Order] = channel(4)
     let news: Chan[(Str, News)] = channel(100)
     let _ = group g {
         g.go(|| {
-            let _ = keep(clock, all, orders, |n, w| news.send((n, w)))
+            let _ = keep(clock, [at("A", "one")], orders, |n, w| news.send((n, w)))
         })
         g.go(|| {
             orders.send(Write("A/a.md", "one", 1, 0))
+            // one that comes while the others are open
+            orders.send(Open(at("B", "two")))
             orders.send(Write("B/b.md", "two", 1, 0))
             clock.sleep(3s)
             assert_eq((fs.read("one/a.md"), fs.read("two/b.md")), (Ok("one"), Ok("two")))
             fs.write("two/c.md", "") ?? panic("no")
+            clock.sleep(3s)
+            // one that goes has what was written in it, and is news no more
+            orders.send(Write("A/a.md", "end", 2, 0))
+            orders.send(Shut("A"))
+            // another of that name may come at once
+            orders.send(Open(at("A", "three")))
+            orders.send(Write("A/a.md", "other", 1, 0))
+            clock.sleep(3s)
+            assert_eq((fs.read("one/a.md"), fs.read("three/a.md")), (Ok("end"), Ok("other")))
+            fs.write("one/late.md", "") ?? panic("no")
             clock.sleep(3s)
             orders.close()
         })
