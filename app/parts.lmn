@@ -1,0 +1,440 @@
+// The parts a note is made of, as someone takes them by hand: its blocks, and
+// the items of its lists one by one. A heading that is folded is one part with
+// all that is under it.
+use app/edit
+use list
+use md/blocks
+use text
+
+pub struct Part {
+    // its first line and the one after its last, without the empty ones there
+    pub line: Int,
+    pub end: Int,
+    // how far in it is, and whether it is an item of a list
+    pub indent: Int,
+    pub item: Bool,
+    // for a heading how deep it is, or 0
+    pub level: Int,
+    // the item it is under, by its line, or -1
+    pub under: Int,
+    // which of the note's blocks it is in
+    pub block: Int,
+}
+
+// Where each line starts, and one after the last.
+pub fn starts(s: Str) -> List[Int] {
+    let mut out = [0]
+    for (i, c) in s.bytes().with_index() { if c == 10 { out.push(i + 1) } }
+    out.push(s.len() + 1)
+    out
+}
+
+fn is_blank(s: Str) -> Bool { s.trim() == "" }
+
+// How far in a line starts, by its letters.
+fn room(l: Str) -> Int {
+    let mut n = 0
+    while l.slice(n, n + 1) == " " || l.slice(n, n + 1) == "\t" { n = n + 1 }
+    n
+}
+
+// The end of what is between two lines, without the empty ones before it.
+fn short(lines: List[Str], from: Int, to: Int) -> Int {
+    let mut e = to.min(lines.len())
+    while e > from + 1 && is_blank(lines[e - 1]) { e = e - 1 }
+    e
+}
+
+// ---------- headings ----------
+
+// A heading: its line, the one after it, how deep it is, its words, and the
+// line where what is under it ends.
+pub struct Title {
+    pub line: Int,
+    pub next: Int,
+    pub level: Int,
+    pub words: Str,
+    pub end: Int,
+}
+
+pub fn titles(doc: blocks.Doc, lines: Int) -> List[Title] {
+    let mut out: List[Title] = []
+    for c in doc.chunks {
+        let blocks.Heading(n, s) = c.block else { continue }
+        for i in 0..<out.len() {
+            if out[i].end == lines && out[i].level >= n { out[i] = { out[i] with end: c.line } }
+        }
+        out.push(Title { line: c.line, next: c.end, level: n, words: s, end: lines })
+    }
+    out
+}
+
+// The heading that a byte is under, by its line.
+pub fn under(all: List[Title], s: Str, at: Int) -> Option[Int] {
+    let line = s.slice(0, at).bytes().count(|b| b == 10)
+    all.filter(|t| t.line <= line).last().map(|t| t.line)
+}
+
+// A folded heading, by what its line says and how many before it say the same,
+// so that it is found again wherever it goes.
+pub struct Fold {
+    pub words: Str,
+    pub nth: Int,
+}
+
+fn folds(s: Str, all: List[Title]) -> List[Fold] {
+    let lines = s.split("\n")
+    let mut had: Map[Str, Int] = map()
+    let mut out: List[Fold] = []
+    for t in all {
+        let words = (lines.get(t.line) ?? "").trim()
+        let nth = had.get(words) ?? 0
+        had[words] = nth + 1
+        out.push(Fold { words, nth })
+    }
+    out
+}
+
+// The one that a heading's line is, and the lines of some.
+pub fn fold_of(s: Str, all: List[Title], line: Int) -> Option[Fold] {
+    let i = list.index_of(all.map(|t| t.line), line)?
+    folds(s, all).get(i)
+}
+
+pub fn lines_of(s: Str, all: List[Title], some: List[Fold]) -> List[Int] {
+    if some.is_empty() { return [] }
+    folds(s, all).with_index().filter(|f| some.contains(f.1) && has_more(all[f.0])).map(|f| all[f.0].line)
+}
+
+// Whether a heading has anything under it.
+pub fn has_more(t: Title) -> Bool { t.end > t.next }
+
+// The folded ones once the text is another: a heading whose words changed is
+// still the one it was.
+pub fn refold(had: Str, now: Str, some: List[Fold]) -> List[Fold] {
+    if some.is_empty() { return [] }
+    let a = folds(had, titles_of(had))
+    let b = folds(now, titles_of(now))
+    let words = |all: List[Fold]| all.map(|f| f.words).sort()
+    // one is written on, and the others are where they were
+    if a.len() == b.len() && words(a) != words(b) { return some.flat_map(|f| list.index_of(a, f).map(|i| [b[i]]) ?? []) }
+    some.filter(|f| b.contains(f))
+}
+
+pub fn titles_of(s: Str) -> List[Title] { titles(blocks.parse(s), s.split("\n").len()) }
+
+// What is unseen of the folded ones on these lines, in bytes: each from the end
+// of the heading's line to the last line under it, the one's in it left out.
+pub fn hidden(s: Str, all: List[Title], lines: List[Int]) -> List[(Int, Int, Int)] {
+    if lines.is_empty() { return [] }
+    let at = starts(s)
+    let mut out: List[(Int, Int, Int)] = []
+    let mut last = 0
+    for t in all {
+        if t.line < last || !lines.contains(t.line) { continue }
+        last = t.end
+        out.push((t.line, at[t.next] - 1, at[t.end] - 1))
+    }
+    out
+}
+
+// ---------- the parts ----------
+
+fn items(lines: List[Str], all: List[blocks.Item], first: Int, end: Int, under: Int, block: Int, mut out: List[Part]) {
+    for (i, it) in all.with_index() {
+        let line = first + it.line
+        let to = short(lines, line, all.get(i + 1).map(|n| first + n.line) ?? end)
+        // an item under another ends where that one goes on
+        let mut e = line + 1
+        while e < to && !(is_blank(lines[e - 1]) && !is_blank(lines[e]) && room(lines[e]) <= room(lines[line])) { e = e + 1 }
+        let to = short(lines, line, e)
+        out.push(Part { line, end: to, indent: room(lines[line]), item: true, level: 0, under, block })
+        for b in it.blocks {
+            if let blocks.Items(_, inner) = b { items(lines, inner, first, to, line, block, mut out) }
+        }
+    }
+}
+
+// Those that are seen while the headings on the lines `folded` are.
+pub fn parts(doc: blocks.Doc, s: Str, folded: List[Int]) -> List[Part] {
+    let lines = s.split("\n")
+    let heads = titles(doc, lines.len())
+    let mut out: List[Part] = []
+    let mut hidden = 0
+    for (nth, c) in doc.chunks.with_index() {
+        if c.line < hidden { continue }
+        let end = short(lines, c.line, c.end)
+        match c.block {
+            blocks.Front(_) => {},
+            blocks.Items(_, all) => items(lines, all, c.line, end, -1, nth, mut out),
+            blocks.Heading(n, _) => {
+                let mut to = end
+                if folded.contains(c.line) && let Some(h) = heads.find(|h| h.line == c.line) {
+                    hidden = h.end
+                    to = short(lines, c.line, h.end)
+                }
+                out.push(Part { line: c.line, end: to, indent: 0, item: false, level: n, under: -1, block: nth })
+            },
+            _ => out.push(Part { line: c.line, end, indent: 0, item: false, level: 0, under: -1, block: nth }),
+        }
+    }
+    out
+}
+
+// The innermost part that has a line.
+fn at(all: List[Part], line: Int) -> Option[Part] { all.filter(|p| p.line <= line && line < p.end).last() }
+
+// ---------- moving ----------
+
+fn blank_after(lines: List[Str]) -> Int {
+    let mut n = 0
+    while n < lines.len() && is_blank(lines[lines.len() - 1 - n]) { n = n + 1 }
+    n
+}
+
+fn blank_before(lines: List[Str]) -> Int {
+    let mut n = 0
+    while n < lines.len() && is_blank(lines[n]) { n = n + 1 }
+    n
+}
+
+fn is_heading(s: Str) -> Bool { edit.sign_of(s).starts_with("#") }
+
+fn is_item(s: Str) -> Bool { edit.is_item(edit.sign_of(s)) }
+
+// How many empty lines go between two parts that had `had`.
+fn between(had: Int, above: Str) -> Int {
+    if is_heading(above) { had } else { had.max(1) }
+}
+
+fn moved_in(l: Str, by: Int) -> Str {
+    if is_blank(l) { return l }
+    if by >= 0 { return (0..<by).map(|_| " ").join("") + l }
+    let mut n = 0
+    while n < -by && l.slice(n, n + 1) == " " { n = n + 1 }
+    l.slice(n, l.len())
+}
+
+// Has the lines from `a` to `z` before line `to`, so far in.
+fn put(d: edit.Draft, a: Int, z: Int, to: Int, indent: Int) -> edit.Draft {
+    let lines = d.text.split("\n")
+    if to >= a && to <= z && indent == room(lines[a]) { return d }
+    let had = starts(d.text)
+    let by = indent - room(lines[a])
+    let own = lines.take(z).skip(a).map(|l| moved_in(l, by))
+    let item = is_item(own[0])
+    // it goes from where it is
+    let (up, down) = (lines.take(a), lines.skip(z))
+    let (g, h) = (blank_after(up), blank_before(down))
+    let (up, down) = (up.take(up.len() - g), down.skip(h))
+    let mut rest = up
+    let mut hole = 0
+    if down.is_empty() { hole = 0 } else if up.is_empty() { hole = 0 } else {
+        hole = g.max(h)
+        if hole == 0 && !is_item(down[0]) && !is_heading(down[0]) && !is_heading(up[up.len() - 1]) { hole = 1 }
+    }
+    for _ in 0..<hole { rest.push("") }
+    rest = rest + down
+    // the empty lines at the note's end stay there
+    if down.is_empty() {
+        for _ in 0..<h { rest.push("") }
+    }
+    let to = if to <= a { to.min(up.len() + hole) } else if to >= z + h { to - (z + h) + up.len() + hole } else { up.len() + hole }
+    // and comes in there
+    let (up, down) = (rest.take(to), rest.skip(to))
+    let (g, h) = (blank_after(up), blank_before(down))
+    let (up, down) = (up.take(up.len() - g), down.skip(h))
+    let mut out = up
+    // under an item, wherever that began, and over one: the room there is only
+    // that of the list's items when it is between two of them
+    let above = up.last() ?? ""
+    let under = item && !up.is_empty() && (is_item(above) || room(above) > 0)
+    let over = item && !down.is_empty() && is_item(down[0])
+    let list = if under && over { g + h } else { 0 }
+    if !up.is_empty() {
+        let n = if under { list } else { between(if down.is_empty() { 0 } else { g + h }, above) }
+        for _ in 0..<n { out.push("") }
+    }
+    let first = out.len()
+    out = out + own
+    if down.is_empty() {
+        for _ in 0..<(g + h) { out.push("") }
+    } else {
+        let n = if over { list } else { between(if up.is_empty() { 0 } else { g + h }, own[own.len() - 1]) }
+        for _ in 0..<n { out.push("") }
+    }
+    out = counted(out + down, first)
+    // the caret stays at its letter
+    let made = out.join("\n")
+    let now = starts(made)
+    let caret = |at: Int| {
+        let mut l = a
+        while l + 1 < z && had[l + 1] <= at { l = l + 1 }
+        let column = (at - had[l] + out[first + l - a].len() - lines[l].len()).max(0).min(out[first + l - a].len())
+        now[first + l - a] + column
+    }
+    edit.Draft { text: made, from: caret(d.from.max(had[a])), to: caret(d.to.max(had[a])) }
+}
+
+// Has the numbers of the lists there count up again.
+fn counted(lines: List[Str], line: Int) -> List[Str] {
+    let doc = blocks.parse(lines.join("\n"))
+    let mut out = lines
+    for c in doc.chunks {
+        if let blocks.Items(_, all) = c.block && c.line <= line + 1 && c.end >= line - 1 { count(all, c.line, c.end, mut out) }
+    }
+    // where it was from may be another list, which its own numbers tell
+    for c in doc.chunks {
+        if let blocks.Items(Some(_), all) = c.block && !(c.line <= line + 1 && c.end >= line - 1) {
+            let n = all.map(|it| number(out[c.line + it.line]))
+            let gaps = (1..<n.len()).any(|i| n[i] != n[i - 1] + 1)
+            let one = n.len() > 1 && n[1] == n[0]
+            if gaps && !one { count(all, c.line, c.end, mut out) }
+        }
+    }
+    out
+}
+
+fn number(l: Str) -> Int { edit.number(edit.sign_of(l)) ?? 0 }
+
+fn count(all: List[blocks.Item], first: Int, end: Int, mut out: List[Str]) {
+    let n = all.map(|it| number(out[first + it.line]))
+    let numbered = n.all(|x| x > 0)
+    let same = n.len() > 1 && n.all(|x| x == n[0])
+    let low = n.fold(1_000_000_000, |a, b| a.min(b))
+    for (i, it) in all.with_index() {
+        let line = first + it.line
+        if numbered && !same && n[i] != low + i {
+            let l = out[line]
+            let at = room(l)
+            let (was, now) = ("{n[i]}", "{low + i}")
+            out[line] = l.slice(0, at) + now + l.slice(at + was.len(), l.len())
+            // what is under it goes with its text
+            let to = all.get(i + 1).map(|x| first + x.line) ?? end
+            if was.len() != now.len() {
+                for k in (line + 1)..<to.min(out.len()) { out[k] = moved_in(out[k], now.len() - was.len()) }
+            }
+        }
+        for b in it.blocks {
+            if let blocks.Items(_, inner) = b { count(inner, first, all.get(i + 1).map(|x| first + x.line) ?? end, mut out) }
+        }
+    }
+}
+
+// Has the part on line `from` before the one on line `to`, or after all of them
+// when none is there.
+pub fn drop(d: edit.Draft, all: List[Part], from: Int, to: Int) -> edit.Draft {
+    let Some(p) = all.find(|p| p.line == from) else { return d }
+    if to > p.line && to < p.end { return d }
+    match all.find(|q| q.line == to) {
+        Some(q) => put(d, p.line, p.end, q.line, q.indent),
+        None => put(d, p.line, p.end, all.last()?.end ?? to, 0),
+    }
+}
+
+// The parts that are selected, as one: those beside each other in one list, or
+// else whole blocks.
+fn chosen(d: edit.Draft, all: List[Part]) -> Option[(Part, Part)] {
+    let at_line = |i: Int| d.text.slice(0, i).bytes().count(|b| b == 10)
+    let (x, y) = (at_line(d.from), at_line(d.to))
+    let a = at(all, x) ?? all.find(|p| p.line >= x)?
+    let b = at(all, y) ?? all.filter(|p| p.line <= y).last()?
+    if a.under == b.under && a.block == b.block { return Some(if a.line <= b.line { (a, b) } else { (b, a) }) }
+    let top = |p: Part| {
+        let mut p = p
+        while p.under >= 0 && let Some(q) = all.find(|q| q.line == p.under) { p = q }
+        p
+    }
+    let (a, b) = (top(a), top(b))
+    Some(if a.line <= b.line { (a, b) } else { (b, a) })
+}
+
+// Moves what is selected past the part before it, or after it.
+pub fn shift(d: edit.Draft, all: List[Part], down: Bool) -> edit.Draft {
+    let Some((a, b)) = chosen(d, all) else { return d }
+    let beside = all.filter(|p| p.under == a.under && p.block == a.block)
+    let up = all.find(|p| p.line == a.under)
+    if down {
+        if let Some(n) = beside.find(|p| p.line >= b.end) { return put(d, a.line, b.end, n.end, n.indent) }
+        if let Some(u) = up { return put(d, a.line, b.end, u.end, u.indent) }
+        // past all of the list or the block after it
+        let Some(n) = all.find(|p| p.line >= b.end) else { return d }
+        let last = all.filter(|p| p.block == n.block && p.under < 0).last() ?? n
+        return put(d, a.line, b.end, if n.item && !a.item { last.end } else { n.end }, 0)
+    }
+    if let Some(n) = beside.filter(|p| p.end <= a.line).last() { return put(d, a.line, b.end, n.line, n.indent) }
+    if let Some(u) = up { return put(d, a.line, b.end, u.line, u.indent) }
+    let Some(n) = all.filter(|p| p.end <= a.line && p.under < 0).last() else { return d }
+    let first = all.find(|p| p.block == n.block) ?? n
+    put(d, a.line, b.end, if n.item && !a.item { first.line } else { n.line }, 0)
+}
+
+fn moved(s: Str, down: Bool) -> Str {
+    let d = edit.marked(s)
+    edit.shown(shift(d, parts(blocks.parse(d.text), d.text, []), down))
+}
+
+fn dropped(s: Str, from: Int, to: Int) -> Str { drop(edit.Draft { text: s, from: 0, to: 0 }, parts(blocks.parse(s), s, []), from, to).text }
+
+test "what a note is made of" {
+    let s = "---\na: b\n---\n# A\ntext\n\n- a\n  - b\n\n  more\n- c\n\n## B\n\nx\n# C\ny\n"
+    let all = |folded: List[Int]| parts(blocks.parse(s), s, folded).map(|p| (p.line, p.end, p.under))
+    assert_eq(all([]), [(3, 4, -1), (4, 5, -1), (6, 10, -1), (7, 8, 6), (10, 11, -1), (12, 13, -1), (14, 15, -1), (15, 16, -1), (16, 17, -1)])
+    assert_eq(all([12]).skip(5), [(12, 15, -1), (15, 16, -1), (16, 17, -1)])
+    assert_eq(all([3]), [(3, 15, -1), (15, 16, -1), (16, 17, -1)])
+    assert_eq(titles(blocks.parse(s), 18).map(|t| (t.words, t.line, t.end)), [("A", 3, 15), ("B", 12, 15), ("C", 15, 18)])
+}
+
+test "folded headings" {
+    let s = "# A\nx\n## B\n\ny\n## B\n"
+    let all = titles_of(s)
+    let b = fold_of(s, all, 2) ?? panic("no heading")
+    assert_eq((b.words, b.nth), ("## B", 0))
+    assert_eq(lines_of(s, all, [b]), [2])
+    // nothing is under the second
+    let [_, (_, second)] = folds(s, all).with_index().skip(1) else { panic("") }
+    assert_eq((second.nth, all.map(has_more)), (1, [true, true, true]))
+    let [(line, from, to)] = hidden(s, all, [2]) else { panic("") }
+    assert_eq((line, s.slice(from, to)), (2, "\n\ny"))
+    assert_eq(hidden(s, all, [0, 2]).len(), 1)
+    assert_eq(refold(s, s.replace("x\n## B", "x\n## Be"), [b]).map(|f| f.words), ["## Be"])
+    assert_eq(refold(s, "new\n" + s, [b]), [b])
+    assert_eq(refold(s, "# A", [b]), [])
+}
+
+test "moving past the next part" {
+    assert_eq(moved("a|\n\nb\n\nc\n", true), "b\n\na|\n\nc\n")
+    assert_eq(moved("a\n\nb\n\nc|\n", false), "a\n\nc|\n\nb\n")
+    assert_eq(moved("a|", true), "a|")
+    assert_eq(moved("a\n\nb|\n", true), "a\n\nb|\n")
+    assert_eq(moved("# A\nb|\n\nc", true), "# A\n\nc\n\nb|")
+    assert_eq(moved("x\n\n- a|\n- b\n- c", true), "x\n\n- b\n- a|\n- c")
+    assert_eq(moved("- a\n  - x\n- b|", false), "- b|\n- a\n  - x")
+    // out of the item it is under
+    assert_eq(moved("- a\n  - x|\n- b", true), "- a\n- x|\n- b")
+    assert_eq(moved("- a\n  - x|\n- b", false), "- x|\n- a\n- b")
+    // a paragraph goes past all of a list, and an item past a paragraph
+    assert_eq(moved("p|\n\n- a\n- b", true), "- a\n- b\n\np|")
+    assert_eq(moved("- a|\n- b\n\np", false), "- a|\n- b\n\np")
+    assert_eq(moved("- a\n- b|\n\np\n", true), "- a\n\np\n\n- b|\n")
+    // more than one
+    assert_eq(moved("- |a\n- b|\n- c", true), "- c\n- |a\n- b|")
+    assert_eq(moved("|a\n\nb|\n\nc", true), "c\n\n|a\n\nb|")
+}
+
+test "numbers count up again" {
+    assert_eq(moved("1. a\n2. b|\n3. c", false), "1. b|\n2. a\n3. c")
+    assert_eq(moved("9. a|\n   - x\n10. b", true), "9. b\n10. a|\n    - x")
+    assert_eq(moved("1. a|\n1. b", true), "1. b\n1. a|")
+}
+
+test "dropping a part" {
+    let s = "a\n\n- b\n  - c\n- d\n\n```\ne\n\nf\n```\n"
+    assert_eq(dropped(s, 0, 4), "- b\n  - c\n\na\n\n- d\n\n```\ne\n\nf\n```\n")
+    assert_eq(dropped(s, 4, 3), "a\n\n- b\n  - d\n  - c\n\n```\ne\n\nf\n```\n")
+    assert_eq(dropped(s, 6, 0), "```\ne\n\nf\n```\n\na\n\n- b\n  - c\n- d\n")
+    assert_eq(dropped(s, 0, 99), "- b\n  - c\n- d\n\n```\ne\n\nf\n```\n\na\n")
+    assert_eq(dropped(s, 3, 99), "a\n\n- b\n- d\n\n```\ne\n\nf\n```\n\n- c\n")
+    // not in itself
+    assert_eq((dropped(s, 2, 3), dropped(s, 0, 0)), (s, s))
+}

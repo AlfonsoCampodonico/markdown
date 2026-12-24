@@ -21,6 +21,8 @@ pub enum Choice {
     // text to have there, and where in it the caret goes
     Text(Str, Int),
     Note(Str),
+    // what a template says, by its path
+    Fill(Str),
 }
 
 pub struct Offer {
@@ -97,13 +99,14 @@ fn notes(v: vault.Vault, recent: List[Str], open: Option[Str], words: Str) -> Li
     }).sort_by(|x| x.0).take(8).map(|x| Offer { icon: ui.Document, name: vault.title(x.1), hint: vault.folder(x.1), what: Note(x.1) })
 }
 
-pub fn offers(q: Ask, v: vault.Vault, recent: List[Str], open: Option[Str]) -> List[Offer] {
+pub fn offers(q: Ask, v: vault.Vault, recent: List[Str], open: Option[Str], templates: List[Str]) -> List[Offer] {
     match q.sign {
         Link => notes(v, recent, open, q.words),
         Slash => {
             let w = q.words.trim().to_lower()
             let starts = |s: Str| s.to_lower().split(" ").any(|p| p.starts_with(w))
-            kinds().filter(|k| k.0.name.to_lower().starts_with(w) || starts(k.0.name) || (w != "" && starts(k.1))).map(|k| k.0)
+            let own = templates.filter(|p| w == "" || starts(vault.title(p)) || starts("template")).map(|p| Offer { icon: ui.Copies, name: vault.title(p), hint: "Template", what: Fill(p) })
+            kinds().filter(|k| k.0.name.to_lower().starts_with(w) || starts(k.0.name) || (w != "" && starts(k.1))).map(|k| k.0) + own.take(if w == "" { 4 } else { 8 })
         },
     }
 }
@@ -124,12 +127,12 @@ test "where a part goes" {
 
 test "what is offered" {
     let none = vault.Vault { notes: [], folders: [], roots: [] }
-    let named = |s: Str| offers(Ask { sign: Slash, at: 0, words: s }, none, [], None).map(|o| o.name)
+    let named = |s: Str| offers(Ask { sign: Slash, at: 0, words: s }, none, [], None, []).map(|o| o.name)
     assert_eq(named("").len(), 14)
     assert_eq(named("head"), ["Heading 1", "Heading 2", "Heading 3"])
     assert_eq((named("do"), named("math"), named("zz")), (["To-do"], ["Formula"], []))
     let v = { none with notes: ["Home/A tea.md", "Rum.md", "Steam.md", "Work/Tea time.md"].map(|p| vault.Note { path: p, text: "" }) }
-    let found = |s: Str| offers(Ask { sign: Link, at: 0, words: s }, v, ["Steam.md"], Some("Rum.md")).map(|o| (o.name, o.hint))
+    let found = |s: Str| offers(Ask { sign: Link, at: 0, words: s }, v, ["Steam.md"], Some("Rum.md"), []).map(|o| (o.name, o.hint))
     assert_eq(found("tea"), [("Tea time", "Work"), ("A tea", "Home"), ("Steam", "")])
     assert_eq(found("").get(0), Some(("Steam", "")))
     assert_eq(found("rum"), [])

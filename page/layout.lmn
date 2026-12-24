@@ -17,6 +17,8 @@ pub enum Target {
     Toggle(Int),
     // a picture, by the end of its Markdown
     Sight(Int),
+    // what shows that a heading on this line has something under it, unseen
+    Fold(Int),
 }
 
 pub struct Hit {

@@ -102,11 +102,14 @@ fn start(line: Str) -> Start {
     Start { indent, sign: s.slice(0, size), rest: s.slice(size, s.len()) }
 }
 
-fn number(sign: Str) -> Option[Int] {
+// What a line starts with, `- `, `3. ` or `## `, or "".
+pub fn sign_of(line: Str) -> Str { start(line).sign }
+
+pub fn number(sign: Str) -> Option[Int] {
     if sign.len() < 3 { None } else { sign.slice(0, sign.len() - 2).parse_int() }
 }
 
-fn is_item(sign: Str) -> Bool { sign != "" && !sign.starts_with("#") && sign != "> " }
+pub fn is_item(sign: Str) -> Bool { sign != "" && !sign.starts_with("#") && sign != "> " }
 
 // Gives every line selected a start such as `- `, or takes it away when all
 // of them have it. "1. " counts up.
@@ -240,7 +243,7 @@ pub fn follow(had: Str, now: Str, at: Int) -> Int {
 }
 
 // A text with its selection between `|`.
-fn marked(s: Str) -> Draft {
+pub fn marked(s: Str) -> Draft {
     match s.split("|") {
         [a, b] => Draft { text: a + b, from: a.len(), to: a.len() },
         [a, b, c] => Draft { text: a + b + c, from: a.len(), to: a.len() + b.len() },
@@ -248,7 +251,7 @@ fn marked(s: Str) -> Draft {
     }
 }
 
-fn shown(d: Draft) -> Str {
+pub fn shown(d: Draft) -> Str {
     let (a, b, c) = (d.text.slice(0, d.from), d.text.slice(d.from, d.to), d.text.slice(d.to, d.text.len()))
     if d.from == d.to { "{a}|{c}" } else { "{a}|{b}|{c}" }
 }

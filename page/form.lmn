@@ -503,7 +503,18 @@ fn drawn(mut self: Maker, a: Int, z: Int, block: blocks.Block, ink: ui.Ink) {
     self.put(a, z, pen(), ui.Instead(picture, drop))
 }
 
-pub fn form(p: layout.Paper, doc: blocks.Doc, s: Str, from: Int, to: Int, width: Float) -> Form {
+// What stands for all that is under a folded heading.
+fn more(self: Maker) -> ui.Guise {
+    let size = self.p.size
+    let (w, h) = (size * 1.7, size * 1.05)
+    let x = size * 0.6
+    let dots = [0.5, 0.85, 1.2].map(|n| ui.Disc(x + size * n, h / 2.0, size * 0.08, ui.Plain))
+    ui.Instead(ui.picture(x + w, h, [ui.Fill(marks.rounded_box(x, 0.0, w, h, size * 0.3), layout.tint())] + dots), size * 0.2)
+}
+
+// `folded` has the line of each folded heading, and from which byte to which
+// what is under it is unseen.
+pub fn form(p: layout.Paper, doc: blocks.Doc, s: Str, from: Int, to: Int, width: Float, folded: List[(Int, Int, Int)]) -> Form {
     let b = s.bytes()
     let at = starts(b)
     let mut m = Maker { p, width, s, b, at, from, to, inset: 0.0, out: Form { looks: [], blocks: [], targets: [] } }
@@ -512,11 +523,13 @@ pub fn form(p: layout.Paper, doc: blocks.Doc, s: Str, from: Int, to: Int, width:
         let mut end = c.end
         while end > c.line + 1 && s.slice(at[end - 1], at[end] - 1).trim() == "" { end = end - 1 }
         let (a, z) = (at[c.line], at[end] - 1)
+        if folded.any(|f| a > f.1 && a <= f.2) { continue }
+        let shut = folded.find(|f| f.0 == c.line)
         let lines = (c.line..<end).map(|i| (i, at[i], at[i + 1] - 1))
         // the first empty line after it
         let next = doc.chunks.get(nth + 1)
         let apart = end < at.len() - 1 && s.slice(at[end], at[end + 1] - 1).trim() == ""
-        if apart && let Some(n) = next {
+        if apart && shut.is_none() && let Some(n) = next {
             m.gap(end, match (c.block, n.block) {
                 (blocks.Heading(_, _), _) => 0.3,
                 (blocks.Front(all), _) if layout.own_front(all).is_empty() => 0.1,
@@ -535,7 +548,11 @@ pub fn form(p: layout.Paper, doc: blocks.Doc, s: Str, from: Int, to: Int, width:
                 m.within(i, z, own)
                 // a line of `=` under it
                 for (_, a, z) in lines.skip(1) { m.sign(a, z, true, pen()) }
-                m.out.blocks.push({ ui.block(a, z) with before: if nth == 0 { 0.0 } else { p.size * (if n < 3 { 1.0 } else { 0.7 }) }, after: if apart { 0.0 } else { p.size * 0.35 } })
+                m.out.blocks.push({ ui.block(a, z) with before: if nth == 0 { 0.0 } else { p.size * (if n < 3 { 1.0 } else { 0.7 }) }, after: if apart && shut.is_none() { 0.0 } else { p.size * 0.35 } })
+                if let Some((line, a, z)) = shut {
+                    m.lead(a, layout.Fold(line))
+                    m.put(a, z, { pen() with leads: true }, m.more())
+                }
             },
             blocks.Para(_) => {
                 for (_, a, z) in lines { m.within(a, z, pen()) }
@@ -571,7 +588,7 @@ pub fn form(p: layout.Paper, doc: blocks.Doc, s: Str, from: Int, to: Int, width:
 }
 
 fn some(s: Str, at: Int) -> Form {
-    form(layout.Paper { fonts: fonts.load(), size: 14.0, refs: map(), photos: map([("p.png", ui.no_photo(900.0, 300.0))]) }, blocks.parse(s), s, at, at, 500.0)
+    form(layout.Paper { fonts: fonts.load(), size: 14.0, refs: map(), photos: map([("p.png", ui.no_photo(900.0, 300.0))]) }, blocks.parse(s), s, at, at, 500.0, [])
 }
 
 // What is seen of a text, with `▣` for a picture.
@@ -595,6 +612,15 @@ test "signs are unseen until the caret is there" {
     assert_eq(seen(s, 0).slice(0, 5), "# Tea")
     assert_eq(seen(s, 9), "Tea\na **b c** d e *\nx m")
     assert_eq(seen("a_b_c 2 * 3 * 4 $5 or $6", 24), "a_b_c 2 * 3 * 4 $5 or $6")
+}
+
+test "a folded heading" {
+    let s = "# A\n\nx\n\n## B\ny\n\n# C\nz"
+    let p = layout.Paper { fonts: fonts.load(), size: 14.0, refs: map(), photos: map() }
+    let f = form(p, blocks.parse(s), s, 0, 0, 500.0, [(0, 3, 15)])
+    assert_eq(f.targets, [(3, layout.Fold(0))])
+    assert_eq(f.looks.filter(|l| l.from >= 3).map(|l| (l.from, l.to)).take(2), [(3, 15), (16, 18)])
+    assert_eq(f.blocks.len(), 2)
 }
 
 test "lists, boxes and pictures" {

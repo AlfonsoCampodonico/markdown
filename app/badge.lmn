@@ -52,6 +52,45 @@ pub fn field(s: Str, key: Str) -> Str {
     ""
 }
 
+// Its properties as they are written, by their names. One of several lines has
+// them all.
+pub fn fields(s: Str) -> List[(Str, Str)] {
+    let Some((lines, _)) = front(s) else { return [] }
+    let mut out: List[(Str, Str)] = []
+    for l in lines {
+        if let Some(i) = l.index_of(":") && l.slice(0, 1) != " " && l.slice(0, 1) != "-" && l.slice(0, 1) != "#" {
+            out.push((l.slice(0, i).trim(), l.slice(i + 1, l.len()).trim()))
+        } else if let Some((key, had)) = out.pop() {
+            out.push((key, "{had}\n{l}"))
+        }
+    }
+    out
+}
+
+pub fn has(s: Str, key: Str) -> Bool { fields(s).any(|f| f.0.to_lower() == key.to_lower()) }
+
+// The text with another property, whatever it is, in place of the one there is
+// or after the rest.
+pub fn with_property(s: Str, key: Str, value: Str) -> Str {
+    let all = fields(s)
+    let line = if value == "" || value.starts_with("\n") { "{key}:{value}" } else { "{key}: {value}" }
+    let mut out: List[Str] = []
+    let mut put = false
+    for (k, v) in all {
+        if k.to_lower() == key.to_lower() {
+            if !put { out.push(line) }
+            put = true
+        } else {
+            out.push(if v == "" || v.starts_with("\n") { "{k}:{v}" } else { "{k}: {v}" })
+        }
+    }
+    if !put { out.push(line) }
+    "---\n{out.join("\n")}\n---\n" + (match front(s) {
+        Some((_, at)) => s.slice(at, s.len()),
+        None => "\n" + s,
+    })
+}
+
 // The text with another icon or colour, or with "" none.
 pub fn with_field(s: Str, key: Str, value: Str) -> Str {
     let own = if value == "" { [] } else { ["{key}: {value}"] }
@@ -78,6 +117,13 @@ pub fn place(title: Str, s: Str) -> ui.Place {
         Some((_, ink)) => ui.Inked(ink, line),
         None => line,
     }
+}
+
+test "any property" {
+    let s = "---\ntags:\n  - a\n  - b\nDue: x\n---\nt"
+    assert_eq(fields(s), [("tags", "\n  - a\n  - b"), ("Due", "x")])
+    assert_eq(with_property(s, "due", "y"), "---\ntags:\n  - a\n  - b\ndue: y\n---\nt")
+    assert_eq(with_property("t", "done", ""), "---\ndone:\n---\n\nt")
 }
 
 test "an icon in the front matter" {

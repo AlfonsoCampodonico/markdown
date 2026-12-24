@@ -68,10 +68,12 @@ pub fn put(mut a: Box, b: Box, dx: Float, dy: Float) {
 }
 
 // A square with round corners, closed.
-pub fn rounded(x: Float, y: Float, side: Float, r: Float) -> List[(Float, Float)] {
+pub fn rounded(x: Float, y: Float, side: Float, r: Float) -> List[(Float, Float)] { rounded_box(x, y, side, side, r) }
+
+pub fn rounded_box(x: Float, y: Float, width: Float, height: Float, r: Float) -> List[(Float, Float)] {
     // a quarter of a circle, from its top to its right
     let bend = [(0.0, 1.0), (0.38, 0.92), (0.71, 0.71), (0.92, 0.38), (1.0, 0.0)]
-    let (a, b, c, d) = (x + r, y + r, x + side - r, y + side - r)
+    let (a, b, c, d) = (x + r, y + r, x + width - r, y + height - r)
     let all = bend.map(|p| (c + p.0 * r, b - p.1 * r)) + bend.map(|p| (c + p.1 * r, d + p.0 * r)) + bend.map(|p| (a - p.0 * r, d + p.1 * r)) + bend.map(|p| (a - p.1 * r, b - p.0 * r))
     all + [all[0]]
 }
