@@ -8,7 +8,7 @@ It opens folders of plain `.md` files. You write right on the formatted page, an
 
 - **Written as it reads**: headings, lists, to-do boxes, tables and formulas look finished while you type. Type `/` to add one, or select words for a bar that formats them. ⌘2 shows the plain Markdown, and ⌘3 both side by side.
 - **Folders and notes** in the sidebar, with search over every note and **⌘K** to go to one. A new note or folder is named right there, and deleting one can be undone.
-- **Any folder, or several**: open another with ⌘O, have one beside it with **File > Add Folder**, or go back to one in **File > Open Recent**. Search and links go across all that are open. Each comes back as you left it.
+- **Any folder, or several**: ⌘O, or **Add a folder** at the end of the sidebar, puts one more in the same window, with a section of its own that folds. The **…** beside its name adds a note to it, or closes it. **File > Open Recent** has the ones you closed. Search and links go across all that are open. Each comes back as you left it.
 - **Favorites** (⌘D) stay at the top, and a note can have its own icon and color, from the **…** menu. They are kept in the note's front matter, as `icon:` and `color:`.
 - **Links between notes**: type `[[` and pick one. `[[Note]]`, `[[Note#Heading]]` and `[[Note|shown text]]`. Each page ends with the notes that link to it, and renaming a note changes the links to it.
 - **Markdown**: CommonMark's headings, lists, quotes, code, links and emphasis, with tables, to-do boxes you can click, callouts (`> [!tip]`), `==highlights==`, `~~strikethrough~~` and `#tags`.
@@ -72,7 +72,7 @@ The window shows an assistant's changes within a second or two.
 | `bench.lmn` | times opening, typing and searching |
 | `mac/` | the app bundle, its launcher, and what checks them |
 
-A Limen program holds only what it is granted: the window gets the folders you opened, its window, file dialogs and the clipboard, and the MCP server gets the shared folders alone. Neither can use the network. To open another folder, a small helper outside the sandbox (`mac/launch.m`) shows the panel and starts the app again with what you chose.
+A Limen program holds only what it is granted: the window gets the folders you opened, its window, file dialogs and the clipboard, and the MCP server gets the shared folders alone. Neither can use the network. To open another folder, Limen's helper outside the sandbox shows the panel, and macOS lets the window have the folder you pick there and no other. The window may also reach the folders you opened last, so that **Open Recent** can bring them back.
 
 ```sh
 sh mac/test.sh path/to/limen      # the tests

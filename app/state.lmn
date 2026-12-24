@@ -36,6 +36,10 @@ pub enum Task {
     Import,
     // a name, and the text
     Export(Str, Str),
+    // a folder that the person picks, beside these that are open, and one that
+    // was open before
+    Pick(List[Str]),
+    Reopen(Str),
     // for the program that opened the window
     Tell(desk.Say),
 }
@@ -74,8 +78,11 @@ pub struct App {
     pub favorites: List[Str],
     // the notes that link to the one that is open
     pub linked: List[Str],
-    // whether the sidebar shows the ones that were open last
-    pub lately: Bool,
+    // the open folders that show only their names
+    pub folded: List[Str],
+    // the favorites in folders that are closed, and the folders there that
+    // showed what is in them, by their whole paths
+    rest: (List[Str], List[Str]),
     // the note or folder whose name is being written in the sidebar, and the
     // name it begins with
     pub naming: Option[(Str, Str)],
@@ -85,10 +92,11 @@ pub struct App {
     pub quiet: Int,
     pub gone: Option[Gone],
     pub told: Str,
-    // the folders that are open, none when nobody said them, and the whole
-    // paths of others
+    // the folders that are open, and the whole paths of others that were
     pub homes: List[desk.Home],
     pub others: List[Str],
+    // those that assistants reach, also while they are closed
+    shares: List[Str],
     // which of the folders could not be written last
     pub failing: Str,
     pub orders: List[disk.Order],
@@ -126,7 +134,8 @@ pub fn launch(v: vault.Vault, f: fonts.Fonts) -> App {
         recent: [],
         favorites: [],
         linked: [],
-        lately: false,
+        folded: [],
+        rest: ([], []),
         naming: None,
         typing: false,
         quiet: -1,
@@ -134,6 +143,7 @@ pub fn launch(v: vault.Vault, f: fonts.Fonts) -> App {
         told: "",
         homes: [],
         others: [],
+        shares: [],
         failing: "",
         orders: [],
         tasks: [],
@@ -158,12 +168,16 @@ fn mode_name(m: Mode) -> Str {
 // Goes back to how the window was when it was last open.
 pub fn begin(mut self: App, s: desk.Start) {
     (self.homes, self.others) = (s.homes, s.folders)
+    self.shares = s.shared
     let Some(seen) = s.seen else { return }
     for m in [Paged, Writing, Both, Reading] {
         if mode_name(m) == seen.view { self.mode = m }
     }
     if seen.size >= 10.0 && seen.size <= 30.0 { self.size = seen.size }
-    self.shown = map(seen.shown.map(|f| (self.inner(f), true)))
+    let away = |p: Str| p.starts_with("/") && self.inner(p) == ""
+    self.rest = (seen.favorites.filter(away), seen.shown.filter(away))
+    self.shown = map(seen.shown.filter(|f| !away(f)).map(|f| (self.inner(f), true)))
+    self.folded = self.homes.filter(|h| seen.folded.contains(h.path)).map(|h| h.name)
     let open = self.inner(seen.open)
     if self.vault.find(open).is_some() { self.go(open) }
     self.recent = seen.recent.map(|p| self.inner(p)).filter(|p| self.vault.find(p).is_some())
@@ -189,7 +203,96 @@ fn inner(self: App, p: Str) -> Str {
 }
 
 pub fn seen(self: App) -> desk.Seen {
-    desk.Seen { open: self.open.map(|p| self.whole(p)) ?? "", recent: self.recent.map(|p| self.whole(p)), favorites: self.favorites.map(|p| self.whole(p)), shown: self.shown.entries().filter(|e| e.1).map(|e| self.whole(e.0)).sort(), view: mode_name(self.mode), size: self.size }
+    desk.Seen { open: self.open.map(|p| self.whole(p)) ?? "", recent: self.recent.map(|p| self.whole(p)), favorites: self.favorites.map(|p| self.whole(p)) + self.rest.0, shown: (self.shown.entries().filter(|e| e.1).map(|e| self.whole(e.0)) + self.rest.1).sort(), folded: self.homes.filter(|h| self.folded.contains(h.name)).map(|h| h.path), view: mode_name(self.mode), size: self.size }
+}
+
+// ---------- the open folders ----------
+
+fn tell_homes(mut self: App) { self.tasks.push(Tell(desk.Open(self.homes.map(|h| h.path)))) }
+
+// Has one more folder open, with its notes `v`, at the note `file` when there is
+// one; the note that is open stays otherwise. `place` is where they are kept.
+pub fn come(mut self: App, path: Str, file: Option[Str], v: vault.Vault, place: disk.Place) {
+    if !self.homes.any(|h| h.path == path) {
+        // what is open may be another than when it was asked for
+        if let Some(why) = desk.refuse(path, self.homes.map(|h| h.path)) {
+            self.told = why
+            return
+        }
+        let name = desk.called(path, self.vault.roots)
+        self.homes = self.homes + [desk.Home { name, path, shared: self.shares.contains(path) }]
+        self.others = self.others.filter(|p| p != path)
+        self.vault.join(name, v)
+        self.orders.push(disk.Open({ place with name: name }))
+        // as it was when it was closed
+        let here = |p: Str| p == path || p.starts_with("{path}/")
+        let (liked, shown) = self.rest
+        self.rest = (liked.filter(|p| !here(p)), shown.filter(|p| !here(p)))
+        self.favorites = self.favorites + liked.filter(here).map(|p| self.inner(p)).filter(|p| self.vault.find(p).is_some())
+        for p in shown {
+            if here(p) { self.shown[self.inner(p)] = true }
+        }
+        self.folder = name
+        self.tell_homes()
+        self.look_for("")
+    }
+    let name = self.homes.find(|h| h.path == path)?.name ?? ""
+    self.unfold(name)
+    let first = self.vault.notes.find(|n| vault.split(n.path).0 == name)?.path
+    match file.map(|f| vault.within(name, f)) {
+        Some(p) if self.vault.find(p).is_some() => self.visit(p),
+        _ => if self.open.is_none() && let Some(p) = first { self.go(p) } else { self.set_tail() },
+    }
+}
+
+// Goes on without one of them; what was written in it is on its way to the disk.
+pub fn leave(mut self: App, path: Str) {
+    let Some(h) = self.homes.find(|h| h.path == path) else { return }
+    // one is always open
+    if self.homes.len() < 2 { return }
+    let name = h.name
+    let gone = |p: Str| vault.split(p).0 == name
+    let stay = |p: Str| !gone(p)
+    self.rest = (self.rest.0 + self.favorites.filter(gone).map(|p| self.whole(p)), self.rest.1 + self.shown.entries().filter(|e| e.1 && gone(e.0)).map(|e| self.whole(e.0)))
+    self.favorites = self.favorites.filter(stay)
+    self.shown = self.shown.filter(|p, _| stay(p))
+    self.folded = self.folded.filter(|n| n != name)
+    self.recent = self.recent.filter(stay)
+    self.back = self.back.filter(stay)
+    self.forward = self.forward.filter(stay)
+    self.wrote = self.wrote.filter(|p, _| stay(p))
+    self.heard = self.heard.filter(|p, _| stay(p))
+    if self.gone.map(|g| gone(g.path)) == Some(true) { self.gone = None }
+    if self.naming.map(|n| gone(n.0)) == Some(true) { self.naming = None }
+    if gone(self.folder) { self.folder = "" }
+    self.homes = self.homes.filter(|h| h.path != path)
+    self.others = ([path] + self.others.filter(|p| p != path)).take(10)
+    self.vault.part(name)
+    self.orders.push(disk.Shut(name))
+    self.tell_homes()
+    self.found = self.vault.search(self.search)
+    if let Some(p) = self.open && gone(p) {
+        self.open = None
+        if let Some(n) = self.recent.first() { self.go(n) } else if let Some(n) = self.vault.notes.first() { self.go(n.path) }
+    } else {
+        self.set_tail()
+    }
+}
+
+fn unfold(mut self: App, name: Str) { self.folded = self.folded.filter(|n| n != name) }
+
+pub fn fold(mut self: App, name: Str) {
+    if self.folded.contains(name) { self.unfold(name) } else { self.folded.push(name) }
+}
+
+// Lets assistants reach a folder, or not.
+pub fn share(mut self: App, path: Str) {
+    self.homes = self.homes.map(|h| if h.path == path { { h with shared: !h.shared } } else { h })
+    for h in self.homes {
+        if h.path != path { continue }
+        self.shares = self.shares.filter(|p| p != path) + (if h.shared { [path] } else { [] })
+        self.tasks.push(Tell(desk.Share(path, h.shared)))
+    }
 }
 
 // Those that are there stay where they are, so that none moves under the
@@ -317,8 +420,7 @@ fn go(mut self: App, p: Str) {
     self.set_tail()
 }
 
-pub fn favor(mut self: App) {
-    let Some(p) = self.open else { return }
+pub fn favor(mut self: App, p: Str) {
     self.favorites = if self.favorites.contains(p) { self.favorites.filter(|q| q != p) } else { self.favorites + [p] }
 }
 
@@ -331,6 +433,7 @@ pub fn mark(mut self: App, key: Str, value: Str) {
 }
 
 pub fn reveal(mut self: App, dir: Str) {
+    if dir != "" { self.unfold(vault.split(dir).0) }
     let mut d = dir
     while d != "" {
         self.shown[d] = true
@@ -593,8 +696,8 @@ pub fn named(mut self: App, name: Option[Str]) {
     if self.move(p, to) { self.reveal(vault.folder(to)) } else { self.naming = Some((p, s)) }
 }
 
-// The folder new notes go in: when there are several and none is chosen, the
-// open note's, or the first.
+// The folder new notes go in: when none is chosen, the open note's, or the
+// first of those that are open.
 pub fn place(self: App) -> Str {
     if self.folder != "" || self.vault.roots.is_empty() { return self.folder }
     if let Some(p) = self.open { vault.folder(p) } else { self.vault.roots[0] }
@@ -625,6 +728,8 @@ pub fn begin_folder(mut self: App) {
 // Takes in what other programs did to the notes in one of the open folders,
 // `root`, or in the only one, "".
 pub fn hear(mut self: App, root: Str, all: List[disk.Change], folders: List[Str]) {
+    // one that was closed meanwhile
+    if root != "" && !self.vault.is_root(root) { return }
     for c in all {
         let c = { c with path: vault.within(root, c.path) }
         // a text of the window's that crossed it on the way wins; the other
@@ -740,13 +845,13 @@ test "how the window was" {
     let mut b = some()
     b.vault.drop("a.md")
     let home = desk.Home { name: "n", path: "/x/n", shared: false }
-    b.begin(desk.Start { homes: [home], folders: ["/m"], seen: Some(s) })
+    b.begin(desk.Start { homes: [home], folders: ["/m"], shared: [], seen: Some(s) })
     assert_eq((b.open, b.recent, b.size), (Some("d/c.md"), ["d/c.md"], 20.0))
     assert(b.mode == Writing)
     assert_eq((b.seen().open, b.seen().shown), ("/x/n/d/c.md", ["/x/n/d"]))
     // the same folder with another beside it
     let mut c = both()
-    c.begin(desk.Start { homes: [home, desk.Home { name: "m", path: "/x/m", shared: false }], folders: [], seen: Some(b.seen()) })
+    c.begin(desk.Start { homes: [home, desk.Home { name: "m", path: "/x/m", shared: false }], folders: [], shared: [], seen: Some(b.seen()) })
     assert_eq((c.open, c.shown.get("n/d")), (Some("n/d/c.md"), Some(true)))
     assert_eq(c.seen().open, "/x/n/d/c.md")
 }
@@ -789,4 +894,44 @@ test "several folders" {
     a.visit("n/a.md")
     a.follow_link("sub/one", "")
     assert_eq(a.open, Some("n/sub/one.md"))
+}
+
+test "opening and closing folders" (fs: virtual Fs) {
+    let mut a = both()
+    let home = |n: Str| desk.Home { name: n, path: "/x/{n}", shared: n == "m" }
+    a.begin(desk.Start { homes: [home("n"), home("m")], folders: ["/x/old"], shared: ["/x/m"], seen: None })
+    a.visit("n/d/c.md")
+    a.favor("m/t.md")
+    let v = vault.Vault { notes: [vault.Note { path: "s/one.md", text: "" }], folders: ["s"], roots: [] }
+    let come = |mut a: App, path: Str, file: Option[Str]| a.come(path, file, v, disk.place("", fs, v))
+    // the note stays, and a name that is taken gets a number
+    come(mut a, "/y/M", None)
+    assert_eq((a.open, a.vault.roots, a.homes.len()), (Some("n/d/c.md"), ["n", "m", "M 2"], 3))
+    come(mut a, "/x/old", Some("s/one.md"))
+    assert_eq((a.open, a.others, a.folder), (Some("old/s/one.md"), [], "old/s"))
+    // once
+    come(mut a, "/x/old", None)
+    come(mut a, "/x/old/s", None)
+    assert_eq((a.homes.len(), a.told != ""), (4, true))
+    a.write(edit.Draft { text: "new", from: 3, to: 3 })
+    a.leave("/x/old")
+    assert_eq((a.open, a.others), (Some("n/d/c.md"), ["/x/old"]))
+    assert_eq(a.orders.map(|o| match o {
+        disk.Open(p) => "open {p.name}",
+        disk.Shut(n) => "shut {n}",
+        disk.Write(p, _, _, _) => "write {p}",
+        _ => "",
+    }), ["open M 2", "open old", "write old/s/one.md", "shut old"])
+    // what it was like is kept while it is closed
+    a.leave("/x/m")
+    assert_eq((a.favorites, a.seen().favorites), ([], ["/x/m/t.md"]))
+    let again = vault.Vault { notes: [vault.Note { path: "t.md", text: "tea" }], folders: [], roots: [] }
+    a.come("/x/m", None, again, disk.place("", fs, again))
+    assert_eq((a.favorites, a.homes.map(|h| (h.name, h.shared))), (["m/t.md"], [("n", false), ("M 2", false), ("m", true)]))
+    // news of one that is gone, and closing the last
+    a.leave("/x/m")
+    a.leave("/y/M")
+    a.hear("m", [disk.Change { path: "late.md", text: Some(""), told: 1, wrote: 0 }], [])
+    a.leave("/x/n")
+    assert_eq((a.vault.roots, a.vault.folders, a.vault.notes.len()), (["n"], ["n", "n/d"], 2))
 }
